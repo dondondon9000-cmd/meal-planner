@@ -40,3 +40,14 @@ export async function searchMealDb(query: string, apiKey = process.env.THEMEALDB
   const data = await response.json() as { meals?: MealDbMeal[] | null }
   return (data.meals || []).slice(0, 9).map(mapMealDbMeal)
 }
+
+export async function lookupMealDb(id: string, apiKey = process.env.THEMEALDB_API_KEY?.trim() || '1') {
+  if (!/^\d{4,12}$/.test(id)) throw new Error('Invalid recipe ID')
+  const url = new URL(`https://www.themealdb.com/api/json/v1/${encodeURIComponent(apiKey)}/lookup.php`)
+  url.searchParams.set('i', id)
+  const response = await fetch(url, { headers: { Accept: 'application/json' }, signal: AbortSignal.timeout(8_000) })
+  if (!response.ok) throw new Error('Recipe source unavailable')
+  const data = await response.json() as { meals?: MealDbMeal[] | null }
+  const match = data.meals?.find(meal => meal.idMeal === id)
+  return match ? mapMealDbMeal(match) : null
+}
