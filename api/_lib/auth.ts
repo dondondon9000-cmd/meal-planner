@@ -2,6 +2,8 @@ import { createHash, createHmac, scryptSync, timingSafeEqual } from 'node:crypto
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 
 const COOKIE = 'hearth_session'
+const EMBED_COOKIE = '__Host-hearth_embed'
+const EMBED_SECONDS = 60 * 60 * 24
 const SESSION_SECONDS = 60 * 60 * 24 * 30
 
 function required(name: string) {
@@ -33,6 +35,15 @@ export function createSessionCookie() {
   return `${COOKIE}=${token}; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=${SESSION_SECONDS}`
 }
 
+// Separate short-lived cookie for the Tello top-level site. No password or token is
+// shared with the parent frame. Direct app sessions remain SameSite=Strict.
+export function createEmbeddedSessionCookie() {
+  const payload = Buffer.from(JSON.stringify({ sub: 'embedded-household', exp: Math.floor(Date.now() / 1000) + EMBED_SECONDS })).toString('base64url')
+  return `${EMBED_COOKIE}=${payload}.${sign(payload)}; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=${EMBED_SECONDS}`
+}
+export function clearEmbeddedSessionCookie() {
+  return `${EMBED_COOKIE}=; Path=/; HttpOnly; Secure; SameSite=None; Partitioned; Max-Age=0`
+}
 export function clearSessionCookie() {
   return `${COOKIE}=; Path=/; HttpOnly; Secure; SameSite=Strict; Max-Age=0`
 }
@@ -41,9 +52,9 @@ function parseCookie(header = '') {
   return Object.fromEntries(header.split(';').map(part => part.trim().split('=').map(decodeURIComponent)).filter(pair => pair.length === 2))
 }
 
-export function hasValidSession(req: VercelRequest) {
+function hasSignedSession(req: VercelRequest, cookie: string, subject: string) {
   try {
-    const token = parseCookie(req.headers.cookie)[COOKIE]
+    const token = parseCookie(req.headers.cookie)[cookie]
     if (!token) return false
     const [payload, signature] = token.split('.')
     if (!payload || !signature) return false
@@ -51,10 +62,16 @@ export function hasValidSession(req: VercelRequest) {
     const actual = Buffer.from(signature)
     if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) return false
     const decoded = JSON.parse(Buffer.from(payload, 'base64url').toString()) as { sub?: string; exp?: number }
-    return decoded.sub === 'shared-household' && Number(decoded.exp) > Date.now() / 1000
+    return decoded.sub === subject && Number(decoded.exp) > Date.now() / 1000
   } catch { return false }
 }
 
+export function hasValidSession(req: VercelRequest) {
+  // Browser API calls made inside the app are same-origin; refuse cross-site
+  // requests bearing only the embedded cookie, even on read endpoints.
+  return hasSignedSession(req, COOKIE, 'shared-household') ||
+    (req.headers['sec-fetch-site'] === 'same-origin' && hasSignedSession(req, EMBED_COOKIE, 'embedded-household'))
+}
 export function requireSession(req: VercelRequest, res: VercelResponse) {
   if (hasValidSession(req)) return true
   res.status(401).json({ error: 'Authentication required' })

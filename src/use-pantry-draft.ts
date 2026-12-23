@@ -40,5 +40,10 @@ export function usePantryDraft(pantry:PantryItem[],shared:boolean){
   running.current=true
   try{const result=await request('POST',{action:'confirm',revision:ref.current.remote.revision,householdRevision});if(!result.ok)throw Error(result.data.error||'Unable to confirm');persist({remote:result.data.draft,pending:ref.current.pending});setStatus('Saved · synced across devices');return {local:false as const,state:result.data.state,revision:result.data.revision}}finally{running.current=false}
  }
- return {draft:applyDraft(pantry,{...journal.remote.entries,...journal.pending}),setDraft,status,conflicts,resolve,confirm}
+ const refresh=async(expected?:number)=>{
+  if(running.current||conflictRef.current.length||Object.keys(ref.current.pending).length)return false
+  const ok=await sync()
+  return ok&&(!expected||ref.current.remote.revision>=expected)
+ }
+ return {refresh,draft:applyDraft(pantry,{...journal.remote.entries,...journal.pending}),setDraft,status,conflicts,resolve,confirm}
 }

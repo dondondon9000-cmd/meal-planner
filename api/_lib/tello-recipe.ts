@@ -20,10 +20,10 @@ export async function recipeSave(body:unknown){
  if(Object.keys(p).some(k=>!['op','id','title'].includes(k))||p.op!=='save_recipe'||typeof p.id!=='string'||!/^mealdb-\d{4,12}$/.test(p.id)||typeof p.title!=='string'||!p.title||p.title.length>240)throw Error('Use an exact sourced recipe ID and title.')
  const current=await readState()
  const duplicate=(current.state.recipes as Recipe[]).find(x=>x.id===p.id)
- if(duplicate){if(duplicate.title!==p.title)throw Error('Recipe title changed; review again.');return {ok:true,verified:true,alreadySaved:true,recipe:recipeSummary(duplicate)}}
+ if(duplicate){if(duplicate.title!==p.title)throw Error('Recipe title changed; review again.');return {ok:true,verified:true,alreadySaved:true,householdRevision:current.revision,recipe:recipeSummary(duplicate)}}
  const recipe=await lookupMealDb(p.id.slice(7))
  if(!recipe||recipe.title!==p.title)throw Error('Recipe source changed or is unavailable. Search again.')
  const saved=await writeState({...current.state,recipes:[...current.state.recipes,recipe]},current.revision)
  if(!saved)throw Error('The recipe library changed. Search again before saving.')
- return {ok:true,verified:true,alreadySaved:false,recipe:recipeSummary(recipe)}
+ return {ok:true,verified:true,alreadySaved:false,householdRevision:saved.revision,recipe:recipeSummary(recipe)}
 }

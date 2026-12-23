@@ -1,3 +1,4 @@
+import { embeddedTello, TELLO_ORIGIN, readTelloNavigation } from './tello-bridge'
 import { usePantryDraft } from './use-pantry-draft'
 import { bulkPutAway, allowedLocations } from './pantry-draft'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type ReactElement } from 'react'
@@ -77,11 +78,12 @@ function useStoredState<T>(key: string, initial: T) {
   const [value, setValue] = useState<T>(() => {
     try { return JSON.parse(localStorage.getItem(key) || '') as T } catch { return initial }
   })
-  useEffect(() => { localStorage.setItem(key, JSON.stringify(value)) }, [key, value])
+  useEffect(() => { try{localStorage.setItem(key, JSON.stringify(value))}catch{/* Embedded storage may be unavailable; shared state remains server-backed. */} }, [key, value])
   return [value, setValue] as const
 }
 
 function App() {
+  const [embedded] = useState(embeddedTello)
   const [room, setRoom] = useState<Room>('hearth')
   const [recipes, setRecipes] = useStoredState<Recipe[]>('hh-recipes', seedRecipes)
   const [members, setMembers] = useStoredState<Member[]>('hh-members', seedMembers)
@@ -108,6 +110,7 @@ function App() {
   const remoteLoadedRef = useRef(false)
   const suppressSaveRef = useRef(false)
   const savingRef = useRef(false)
+  const dirtyRef = useRef(false)
   const sharedDraft = usePantryDraft(pantry, connection === 'online' || connection === 'saving' || (connection === 'error' && remoteLoadedRef.current))
 
   useEffect(() => {
@@ -127,6 +130,7 @@ function App() {
 
   const applyRemoteState = (payload: { state: Partial<typeof householdState>; revision: number }) => {
     suppressSaveRef.current = true
+    dirtyRef.current = false
     if (Array.isArray(payload.state.recipes)) setRecipes(payload.state.recipes)
     if (Array.isArray(payload.state.members)) setMembers(payload.state.members)
     if (Array.isArray(payload.state.slots)) setSlots(payload.state.slots)
@@ -163,6 +167,7 @@ function App() {
   useEffect(() => {
     if (!remoteLoadedRef.current || (connection !== 'online' && connection !== 'saving')) return
     if (suppressSaveRef.current) { suppressSaveRef.current = false; return }
+    dirtyRef.current = true
     const timer = window.setTimeout(async () => {
       savingRef.current = true; setConnection('saving')
       try {
@@ -170,7 +175,7 @@ function App() {
         const result = await response.json()
         if (response.status === 409) { applyRemoteState(result); setConnection('online'); return }
         if (!response.ok) throw new Error(result.error || 'Save failed')
-        revisionRef.current = result.revision; setConnection('online')
+        revisionRef.current = result.revision; dirtyRef.current=false; setConnection('online')
       } catch { setConnection('error') } finally { savingRef.current = false }
     }, 650)
     return () => window.clearTimeout(timer)
@@ -179,7 +184,7 @@ function App() {
   useEffect(() => {
     if (connection !== 'online') return
     const timer = window.setInterval(async () => {
-      if (savingRef.current) return
+      if (savingRef.current || dirtyRef.current) return
       try {
         const response = await fetch('/api/state', { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) return
@@ -275,6 +280,39 @@ function App() {
 
   const nav = (next: Room) => { setRoom(next); window.scrollTo({ top: 0, behavior: 'smooth' }) }
 
+  useEffect(() => {
+    if(!embedded)return
+    let active=true
+    const send=(data:object)=>window.parent.postMessage(data,TELLO_ORIGIN)
+    const ready=()=>send({type:'tello-grocery-ready',authenticated:remoteLoadedRef.current&&['online','saving'].includes(connection)})
+    const listener=async(event:MessageEvent)=>{
+      if(event.origin!==TELLO_ORIGIN||event.source!==window.parent)return
+      if(event.data?.type==='tello-grocery-ping'){ready();return}
+      const request=readTelloNavigation(event,window.parent);if(!request)return
+      if(!remoteLoadedRef.current||!['online','saving'].includes(connection)){send({type:'tello-grocery-result',id:request.id,room:request.room,ok:false,locked:true});return}
+      nav(request.room)
+      let synced=true
+      if(request.householdRevision!==undefined){
+        if(savingRef.current||dirtyRef.current)synced=false
+        else try{
+          const response=await fetch('/api/state',{credentials:'same-origin',cache:'no-store'})
+          if(!response.ok)throw Error()
+          const payload=await response.json()
+          if(savingRef.current||dirtyRef.current||payload.revision<request.householdRevision)synced=false
+          else if(payload.revision>revisionRef.current)applyRemoteState(payload)
+        }catch{synced=false}
+      }
+      if(request.draftRevision!==undefined)try{synced=(await sharedDraft.refresh(request.draftRevision))&&synced}catch{synced=false}
+      if(active){if(request.householdRevision!==undefined||request.draftRevision!==undefined)notify(synced?'Tello changes synced':'Tello saved the change. Your local edits are retained; waiting to sync.')
+        send({type:'tello-grocery-result',id:request.id,room:request.room,ok:true,synced})}
+    }
+    window.addEventListener('message',listener);ready()
+    return()=>{active=false;window.removeEventListener('message',listener)}
+  },[embedded,connection])
+  // Private embedded mode does not show or persist a demo as real household data.
+  if(embedded&&(!remoteLoadedRef.current||connection==='locked')){
+    return <div className="app"><main><h1>Hearth &amp; Harvest</h1><p>Connect your private household inside Donny Tello.</p><a href="/" target="_blank" rel="noopener noreferrer">Open grocery app directly</a></main>{connection==='locked'?<LoginDialog embedded onAuthenticated={loadRemoteState}/>:<p role="status">{connection==='checking'?'Checking your household…':'Shared household unavailable. Open directly or retry.'}</p>}</div>
+  }
   return (
     <div className={`app room-${room}`}>
       <div className="ambient" aria-hidden="true"><i /><i /><i /></div>
@@ -691,20 +729,20 @@ function Household({ members, setMembers, preferences, setPreferences, connectio
     <aside className="settings-card card"><p className="eyebrow">Household defaults</p><h2>The house rules</h2><label>Preferred cuisines<select value={String(preferences.cuisine || 'Flexible')} onChange={e => setPreferences(p => ({ ...p, cuisine: e.target.value }))}><option>Flexible</option><option>Mediterranean</option><option>Mexican-inspired</option><option>Comfort food</option></select></label><label>Weeknight cooking limit<select value={String(preferences.cookingLimit || 45)} onChange={e => setPreferences(p => ({ ...p, cookingLimit: Number(e.target.value) }))}><option value="30">30 minutes</option><option value="45">45 minutes</option><option value="60">60 minutes</option></select></label><label>Everyday budget<select value={String(preferences.budget || 'Balanced')} onChange={e => setPreferences(p => ({ ...p, budget: e.target.value }))}><option value="Frugal">Frugal ($)</option><option value="Balanced">Balanced ($$)</option><option value="Flexible">Flexible ($$$)</option></select></label><label>Week begins<select value={String(preferences.weekBegins || 'Monday')} onChange={e => setPreferences(p => ({ ...p, weekBegins: e.target.value }))}><option>Monday</option><option>Sunday</option></select></label><div className="privacy-note"><PackageCheck size={20} /><p><b>{connection === 'online' ? 'Protected Neon storage' : 'Privacy by default'}</b><span>{connection === 'online' ? 'Household data is shared through authenticated server endpoints. Production secrets never enter the browser.' : 'Pantry photos are temporary. Demo data remains in this browser; production secrets stay server-side.'}</span></p></div><button className="button gold full" onClick={() => notify('Household defaults saved')}>Save house rules</button><div className="install-card"><Smartphone size={22} /><div><b>{installed ? 'Installed on this device' : 'Put Hearth on this phone'}</b><span>{installed ? 'It opens like an app from your home screen.' : installPrompt ? 'Install it for a full-screen, app-like experience.' : /iPhone|iPad|iPod/.test(navigator.userAgent) ? 'In Safari, tap Share, then Add to Home Screen.' : 'Use your browser menu and choose Install app or Add to Home screen.'}</span></div>{installPrompt && !installed && <button className="button" onClick={onInstall}><Download size={17} /> Install</button>}</div></aside></div>
 }
 
-function LoginDialog({ onAuthenticated }: { onAuthenticated: () => Promise<boolean> }) {
+function LoginDialog({ onAuthenticated, embedded=false }: { onAuthenticated: () => Promise<boolean>; embedded?:boolean }) {
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true); setError('')
     try {
-      const response = await fetch('/api/login', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password }) })
+      const response = await fetch('/api/login', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, ...(embedded?{embedded:true}:{}) }) })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Unable to unlock')
-      await onAuthenticated()
+      if(!await onAuthenticated())throw new Error('Your browser did not keep the embedded session. Open Hearth & Harvest directly.')
     } catch (err) { setError(err instanceof Error ? err.message : 'Unable to unlock') } finally { setBusy(false) }
   }
-  return <div className="modal-backdrop login-backdrop"><form className="dialog login-dialog" onSubmit={submit}><div className="login-seal"><KeyRound /></div><p className="eyebrow">Willowmere Household</p><h2>Unlock the shared hearth</h2><p className="muted">Use the household password on each phone. The password is never stored in the browser or database.</p><label>Household password<input autoFocus type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} /></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="button gold full" disabled={busy || !password}>{busy ? 'Opening the hearth…' : 'Enter the household'}</button></form></div>
+  return <div className="modal-backdrop login-backdrop"><form className="dialog login-dialog" onSubmit={submit}><div className="login-seal"><KeyRound /></div><p className="eyebrow">Willowmere Household</p><h2>Unlock the shared hearth</h2><p className="muted">{embedded?'Use your household password to unlock this private Tello workspace. Your direct app sign-in is unchanged.':'Use the household password on each phone. The password is never stored in the browser or database.'}</p><label>Household password<input autoFocus type="password" autoComplete="current-password" value={password} onChange={e => setPassword(e.target.value)} /></label>{error && <p className="form-error" role="alert">{error}</p>}<button className="button gold full" disabled={busy || !password}>{busy ? 'Opening the hearth…' : 'Enter the household'}</button></form></div>
 }
 
 function AddMealDialog({ target, recipes, members, selectedRecipe, setSelectedRecipe, selectedDiners, setSelectedDiners, onClose, onAdd }: { target: { day: number; kind: MealKind }; recipes: Recipe[]; members: Member[]; selectedRecipe: string; setSelectedRecipe: (id: string) => void; selectedDiners: string[]; setSelectedDiners: (ids: string[]) => void; onClose: () => void; onAdd: () => void }) {
