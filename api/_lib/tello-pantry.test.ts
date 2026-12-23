@@ -8,3 +8,12 @@ test('unknown ID, extra fields, duplicate IDs, invalid location and impossible d
 test('add queues a new item without checking it or changing other records',()=>{const a=draftAction([milk],{op:'add_pending',name:'Apples',amount:3,unit:'each',revision:1,householdRevision:2});expect(a.items[0]).toMatchObject({name:'Apples',amount:3,unit:'each',confirmed:false});expect(Object.keys(a.changes)).toHaveLength(1);expect(()=>draftAction([milk],{op:'add_pending',name:'',amount:-1,unit:'each',revision:1})).toThrow()})
 test('removal creates an exact draft tombstone and rejects unknown IDs',()=>{expect(draftAction([milk,eggs],{op:'remove_item',ids:['milk'],revision:1,householdRevision:2}).changes).toEqual({milk:null});expect(()=>draftAction([milk],{op:'remove_item',ids:['eggs'],revision:1})).toThrow()})
 test('snapshot preview exposes removals and preserves unchecked new items',()=>{const old={...milk,confirmed:true},newChecked={...eggs,confirmed:true};const waiting={...milk,id:'waiting',name:'Fruit'};const r=snapshotPreview([old],[newChecked,waiting]);expect(r.removed.map(i=>i.id)).toEqual(['milk']);expect(r.added.map(i=>i.id)).toEqual(['eggs']);expect(r.finished.remaining).toEqual({waiting});expect(r.finished.pantry).toEqual([newChecked])})
+import {inventoryRead} from './tello-pantry'
+test('inventory reports all 85 records, pending only its own scope, and exact shelf counts',()=>{
+ const items=Array.from({length:85},(_,i)=>({...milk,id:'item-'+i,confirmed:true,location:i<40?'Fridge Shelf 1':'Pantry Shelf 2'}))
+ const all=inventoryRead(items,'inventory','','',200)
+ expect(all.total).toBe(85);expect(all.items.length).toBe(85);expect(all.byLocation['Fridge Shelf 1']).toBe(40)
+ expect(inventoryRead(items,'pending','','',200).total).toBe(0)
+ expect(inventoryRead(items,'inventory','','pantry shelf 2',200).total).toBe(45)
+ expect(inventoryRead(items,'inventory','','',50).truncated).toBe(true)
+})

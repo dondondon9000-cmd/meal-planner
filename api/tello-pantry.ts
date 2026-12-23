@@ -5,7 +5,7 @@ import { readState } from './_lib/db.js'
 import { applyDraft, allowedLocations, isDraftEntries, type DraftEntries } from '../src/pantry-draft.js'
 import type { PantryItem } from '../src/model.js'
 import { recipeRead,recipeSave } from './_lib/tello-recipe.js'
-import { authorized, draftAction, publicItem, snapshotPreview } from './_lib/tello-pantry.js'
+import { authorized, draftAction, publicItem, snapshotPreview, inventoryRead } from './_lib/tello-pantry.js'
 // Private server-to-server endpoint. The credential grants only these narrowly scoped
 // pantry functions; no account session, household member data, purchases or other tools.
 export default async function handler(req:VercelRequest,res:VercelResponse){
@@ -37,8 +37,10 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
    if(req.query.op==='locations')return res.status(200).json({locations:allowedLocations})
    const q=typeof req.query.q==='string'?req.query.q.trim().toLowerCase().slice(0,120):''
    if(req.query.op!=='pending'&&req.query.op!=='inventory')return res.status(400).json({error:'Unknown read operation'})
-   const found=items.filter(i=>(req.query.op!=='pending'||!i.confirmed)&&(!q||i.name.toLowerCase().includes(q)))
-   return res.status(200).json({revision,householdRevision:household.revision,items:found.slice(0,50).map(publicItem),total:found.length,truncated:found.length>50})
+   const location=typeof req.query.location==='string'?req.query.location.trim().toLowerCase().slice(0,60):''
+   const requested=typeof req.query.limit==='string'?Number(req.query.limit):50
+   const limit=Number.isSafeInteger(requested)&&requested>=1&&requested<=200?requested:50
+   return res.status(200).json({revision,householdRevision:household.revision,...inventoryRead(items,req.query.op,q,location,limit)})
   }
   if(Buffer.byteLength(JSON.stringify(req.body||{}))>10000)return res.status(413).json({error:'Invalid action size'})
   if(req.body?.revision!==revision)return res.status(409).json({error:'Waiting list changed; refresh and confirm again'})

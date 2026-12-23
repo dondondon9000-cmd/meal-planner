@@ -3,6 +3,14 @@ import { allowedLocations, bulkPutAway, draftPatch, finalizeDraft, same, isDraft
 import type { PantryItem } from '../../src/model.js'
 export const authorized=(header:unknown,key:string)=>/^[a-f0-9]{64}$/.test(key)&&typeof header==='string'&&/^Bearer [a-f0-9]{64}$/.test(header)&&timingSafeEqual(Buffer.from(header.slice(7)),Buffer.from(key))
 export const publicItem=(item:PantryItem)=>({id:item.id,name:item.name,amount:item.amount,unit:item.unit,confirmed:item.confirmed,location:item.location??null,expiresAt:item.expiresAt??null})
+// Read-only view, with explicit location and bounded results. Counts always
+// describe all matches, not just the bounded list returned to the assistant.
+export function inventoryRead(items:PantryItem[],op:'inventory'|'pending',q:string,location:string,limit:number){
+ const scoped=items.filter(i=>(op==='inventory'||!i.confirmed)&&(!q||i.name.toLowerCase().includes(q))&&(!location||String(i.location||'').toLowerCase()===location||String(i.location||'').toLowerCase().startsWith(location+' ')))
+ const byLocation:Record<string,number>=Object.create(null)
+ for(const i of scoped){const label=i.location||'Unassigned';byLocation[label]=(byLocation[label]||0)+1}
+ return {items:scoped.slice(0,limit).map(publicItem),total:scoped.length,truncated:scoped.length>limit,byLocation}
+}
 export function snapshotPreview(pantry:PantryItem[],items:PantryItem[]){
  const finished=finalizeDraft(pantry,items)
  const previous=new Map(pantry.map(i=>[i.id,i])), next=new Map(finished.pantry.map(i=>[i.id,i]))
