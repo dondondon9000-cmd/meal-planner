@@ -66,10 +66,29 @@ function hasSignedSession(req: VercelRequest, cookie: string, subject: string) {
   } catch { return false }
 }
 
+// Domain-separated, short-lived grant issued only by the authenticated Tello server.
+export function hasTelloGrant(req: VercelRequest) {
+  try {
+    if (req.headers['sec-fetch-site'] !== 'same-origin') return false
+    const key=process.env.TELLO_PANTRY_SERVICE_KEY
+    if(!key||! /^[a-f0-9]{64}$/.test(key)) return false
+    const auth=req.headers.authorization
+    if(typeof auth!=='string'||auth.length>1024||!auth.startsWith('TelloEmbed '))return false
+    const token=auth.slice(11)
+    const [payload,sig,...extra]=token.split('.')
+    if(extra.length||!payload||!/^[A-Za-z0-9_-]+$/.test(payload)||!sig||!/^[a-f0-9]{64}$/.test(sig))return false
+    const expected=createHmac('sha256',key).update('hearth-tello-embedded-v1.'+payload).digest()
+    if(!timingSafeEqual(Buffer.from(sig,'hex'),expected))return false
+    const decoded=JSON.parse(Buffer.from(payload,'base64url').toString())
+    const now=Math.floor(Date.now()/1000)
+    return decoded.aud==='hearth-tello-embedded-v1'&&typeof decoded.nonce==='string'&&/^[a-f0-9-]{36}$/.test(decoded.nonce)&&Number.isSafeInteger(decoded.exp)&&decoded.exp>now&&decoded.exp<=now+300
+  }catch{return false}
+}
+
 export function hasValidSession(req: VercelRequest) {
   // Browser API calls made inside the app are same-origin; refuse cross-site
   // requests bearing only the embedded cookie, even on read endpoints.
-  return hasSignedSession(req, COOKIE, 'shared-household') ||
+  return hasTelloGrant(req) || hasSignedSession(req, COOKIE, 'shared-household') ||
     (req.headers['sec-fetch-site'] === 'same-origin' && hasSignedSession(req, EMBED_COOKIE, 'embedded-household'))
 }
 export function requireSession(req: VercelRequest, res: VercelResponse) {

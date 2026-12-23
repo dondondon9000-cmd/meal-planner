@@ -7,15 +7,25 @@ import {TELLO_ORIGIN} from './tello-bridge'
 const plain={recipes:[],members:[],slots:[],pantry:[],manualItems:[],groceryChecks:{},storeOverrides:{},preferences:{}}
 beforeEach(()=>{localStorage.clear();window.scrollTo=vi.fn();window.matchMedia=vi.fn().mockReturnValue({matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()})})
 afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals()})
-test('locked embedded app shows password gate, not demo data',async()=>{vi.stubGlobal('fetch',vi.fn(async()=>Response.json({persistence:'neon',authenticated:false})));render(<App/>);await waitFor(()=>expect(screen.getByText('Unlock the shared hearth')).toBeTruthy());expect(screen.queryByRole('button',{name:'Pantry'})).toBeNull()})
+function grant(post:{mock:{calls:unknown[][]}},valid=true){
+ const request=post.mock.calls.map(([msg])=>msg as {type?:string;nonce?:string}).find(msg=>msg?.type==='tello-grocery-auth-request')
+ expect(request?.nonce).toBeTruthy()
+ act(()=>window.dispatchEvent(new MessageEvent('message',{origin:valid?TELLO_ORIGIN:'https://evil.example',source:window,data:{type:'tello-grocery-auth-grant',nonce:request?.nonce,token:'eyJ0ZXN0IjoxfQ.'+'a'.repeat(64),expiresAt:Date.now()+240000}})))
+}
+test('embedded app waits for authenticated Tello and never exposes demo data or prompts for password',async()=>{
+ const post=vi.spyOn(window,'postMessage').mockImplementation(()=>{});const fetcher=vi.fn();vi.stubGlobal('fetch',fetcher);render(<App/>)
+ await waitFor(()=>expect(screen.getByText('Connecting through Donny Tello…')).toBeTruthy())
+ grant(post,false);expect(fetcher).not.toHaveBeenCalled();expect(screen.queryByRole('button',{name:'Pantry'})).toBeNull()
+ expect(screen.queryByText('Unlock the shared hearth')).toBeNull()
+})
 test('trusted Tello navigation opens real pantry and refreshes verified revision without writes',async()=>{
  let rev=1,entries:Record<string,unknown>={};const post=vi.spyOn(window,'postMessage').mockImplementation(()=>{});const fetcher=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
   expect(init?.method||'GET').toBe('GET')
-  if(String(input)==='/api/session')return Response.json({persistence:'neon',authenticated:true})
+  expect(new Headers(init?.headers).get('Authorization')).toMatch(/^TelloEmbed /);expect(init?.credentials).toBe('omit')
   if(String(input)==='/api/state')return Response.json({state:plain,revision:1})
   if(String(input)==='/api/pantry/draft')return Response.json({entries,revision:rev})
   throw Error('unexpected request')
- });vi.stubGlobal('fetch',fetcher);render(<App/>)
+ });vi.stubGlobal('fetch',fetcher);render(<App/>);grant(post)
  await waitFor(()=>expect(screen.getByText(/Shared hearth · synced/)).toBeTruthy())
  await waitFor(()=>expect(fetcher.mock.calls.some(c=>String(c[0])==='/api/pantry/draft')).toBe(true))
  function nav(origin:string,data:object){window.dispatchEvent(new MessageEvent('message',{origin,source:window,data}))}

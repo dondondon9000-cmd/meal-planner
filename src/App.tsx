@@ -1,4 +1,5 @@
 import { embeddedTello, TELLO_ORIGIN, readTelloNavigation } from './tello-bridge'
+import { acceptTelloGrant, clearTelloGrant, hasTelloGrant, householdFetch } from './tello-session'
 import { usePantryDraft } from './use-pantry-draft'
 import { bulkPutAway, allowedLocations } from './pantry-draft'
 import { lazy, Suspense, useEffect, useMemo, useRef, useState, type ChangeEvent, type CSSProperties, type FormEvent, type ReactElement } from 'react'
@@ -144,7 +145,7 @@ function App() {
   }
 
   const loadRemoteState = async () => {
-    const response = await fetch('/api/state', { credentials: 'same-origin', cache: 'no-store' })
+    const response = await householdFetch('/api/state', { credentials: 'same-origin', cache: 'no-store' })
     if (response.status === 401) { setConnection('locked'); return false }
     if (!response.ok) throw new Error('Household storage unavailable')
     applyRemoteState(await response.json())
@@ -153,8 +154,9 @@ function App() {
   }
 
   useEffect(() => {
+    if(embedded)return
     let active = true
-    fetch('/api/session', { credentials: 'same-origin', cache: 'no-store' }).then(async response => {
+    householdFetch('/api/session', { credentials: 'same-origin', cache: 'no-store' }).then(async response => {
       const data = await response.json()
       if (!active) return
       if (data.persistence !== 'neon') { setConnection('local'); return }
@@ -165,13 +167,39 @@ function App() {
   }, [])
 
   useEffect(() => {
+    if(!embedded)return
+    let live=true, nonce='', pending=false, timeout=0
+    function refresh(){
+      if(!live||pending)return
+      if(!hasTelloGrant())setConnection('checking')
+      nonce=crypto.randomUUID();pending=true
+      window.parent.postMessage({type:'tello-grocery-auth-request',nonce},TELLO_ORIGIN)
+      timeout=window.setTimeout(()=>{pending=false;if(!hasTelloGrant())setConnection('locked')},12000)
+    }
+    async function receive(e:MessageEvent){
+      if(!live||!pending||e.origin!==TELLO_ORIGIN||e.source!==window.parent||e.data?.nonce!==nonce)return
+      if(e.data?.type==='tello-grocery-auth-error'){pending=false;window.clearTimeout(timeout);if(!hasTelloGrant())setConnection('locked');return}
+      if(!acceptTelloGrant(e,window.parent,nonce))return
+      pending=false;window.clearTimeout(timeout)
+      if(!remoteLoadedRef.current){try{await loadRemoteState()}catch{if(live)setConnection('locked')}}
+      else if(live)setConnection(current=>current==='locked'||current==='checking'?'online':current)
+    }
+    const visible=()=>{if(document.visibilityState==='visible')refresh()}
+    const ping=(e:MessageEvent)=>{if(e.origin===TELLO_ORIGIN&&e.source===window.parent&&e.data?.type==='tello-grocery-ping')refresh()}
+    window.addEventListener('message',receive);window.addEventListener('message',ping)
+    document.addEventListener('visibilitychange',visible);window.addEventListener('focus',visible)
+    refresh();const interval=window.setInterval(refresh,60000)
+    return()=>{live=false;window.clearInterval(interval);window.clearTimeout(timeout);window.removeEventListener('message',receive);window.removeEventListener('message',ping);document.removeEventListener('visibilitychange',visible);window.removeEventListener('focus',visible);clearTelloGrant()}
+  },[embedded])
+
+  useEffect(() => {
     if (!remoteLoadedRef.current || (connection !== 'online' && connection !== 'saving')) return
     if (suppressSaveRef.current) { suppressSaveRef.current = false; return }
     dirtyRef.current = true
     const timer = window.setTimeout(async () => {
       savingRef.current = true; setConnection('saving')
       try {
-        const response = await fetch('/api/state', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: householdState, revision: revisionRef.current }) })
+        const response = await householdFetch('/api/state', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: householdState, revision: revisionRef.current }) })
         const result = await response.json()
         if (response.status === 409) { applyRemoteState(result); setConnection('online'); return }
         if (!response.ok) throw new Error(result.error || 'Save failed')
@@ -186,7 +214,7 @@ function App() {
     const timer = window.setInterval(async () => {
       if (savingRef.current || dirtyRef.current) return
       try {
-        const response = await fetch('/api/state', { credentials: 'same-origin', cache: 'no-store' })
+        const response = await householdFetch('/api/state', { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) return
         const payload = await response.json()
         if (payload.revision > revisionRef.current) { applyRemoteState(payload); notify('Household changes synced') }
@@ -236,14 +264,14 @@ function App() {
     const event: HistoryEvent = { id: crypto.randomUUID(), type, payload, occurredAt: new Date().toISOString() }
     setHistory(current => [...current, event].slice(-2000))
     if (connection === 'online') {
-      fetch('/api/history', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ events: [{ type, payload }] }) }).catch(() => undefined)
+      householdFetch('/api/history', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ events: [{ type, payload }] }) }).catch(() => undefined)
     }
   }
 
   useEffect(() => {
     if (room !== 'insights' || connection !== 'online') return
     let active = true
-    fetch('/api/history', { credentials: 'same-origin', cache: 'no-store' })
+    householdFetch('/api/history', { credentials: 'same-origin', cache: 'no-store' })
       .then(response => response.ok ? response.json() : null)
       .then(data => { if (active && Array.isArray(data?.events)) setHistory(data.events) })
       .catch(() => undefined)
@@ -284,18 +312,18 @@ function App() {
     if(!embedded)return
     let active=true
     const send=(data:object)=>window.parent.postMessage(data,TELLO_ORIGIN)
-    const ready=()=>send({type:'tello-grocery-ready',authenticated:remoteLoadedRef.current&&['online','saving'].includes(connection)})
+    const ready=()=>send({type:'tello-grocery-ready',authenticated:hasTelloGrant()&&remoteLoadedRef.current&&['online','saving'].includes(connection)})
     const listener=async(event:MessageEvent)=>{
       if(event.origin!==TELLO_ORIGIN||event.source!==window.parent)return
       if(event.data?.type==='tello-grocery-ping'){ready();return}
       const request=readTelloNavigation(event,window.parent);if(!request)return
-      if(!remoteLoadedRef.current||!['online','saving'].includes(connection)){send({type:'tello-grocery-result',id:request.id,room:request.room,ok:false,locked:true});return}
+      if(!hasTelloGrant()||!remoteLoadedRef.current||!['online','saving'].includes(connection)){send({type:'tello-grocery-result',id:request.id,room:request.room,ok:false,locked:true});return}
       nav(request.room)
       let synced=true
       if(request.householdRevision!==undefined){
         if(savingRef.current||dirtyRef.current)synced=false
         else try{
-          const response=await fetch('/api/state',{credentials:'same-origin',cache:'no-store'})
+          const response=await householdFetch('/api/state',{credentials:'same-origin',cache:'no-store'})
           if(!response.ok)throw Error()
           const payload=await response.json()
           if(savingRef.current||dirtyRef.current||payload.revision<request.householdRevision)synced=false
@@ -310,8 +338,8 @@ function App() {
     return()=>{active=false;window.removeEventListener('message',listener)}
   },[embedded,connection])
   // Private embedded mode does not show or persist a demo as real household data.
-  if(embedded&&(!remoteLoadedRef.current||connection==='locked')){
-    return <div className="app"><main><h1>Hearth &amp; Harvest</h1><p>Connect your private household inside Donny Tello.</p><a href="/" target="_blank" rel="noopener noreferrer">Open grocery app directly</a></main>{connection==='locked'?<LoginDialog embedded onAuthenticated={loadRemoteState}/>:<p role="status">{connection==='checking'?'Checking your household…':'Shared household unavailable. Open directly or retry.'}</p>}</div>
+  if(embedded&&(!remoteLoadedRef.current||connection==='locked'||connection==='checking'||!hasTelloGrant())){
+    return <div className="app"><main><h1>Hearth &amp; Harvest</h1><p>Connect your private household inside Donny Tello.</p><a href="/" target="_blank" rel="noopener noreferrer">Open grocery app directly</a></main><p role="status">{connection==='checking'?'Connecting through Donny Tello…':'Private connection unavailable. Reload Tello’s grocery workspace to retry.'}</p></div>
   }
   return (
     <div className={`app room-${room}`}>
@@ -406,7 +434,7 @@ function Recipes({ recipes, setRecipes, members, preferences, pantry, onDetail, 
     if (query.trim().length < 2) { setSearchMessage('Type at least two letters to search the internet.'); return }
     setSearching(true)
     try {
-      const response = await fetch(`/api/recipes/search?q=${encodeURIComponent(query.trim())}`, { credentials: 'same-origin' })
+      const response = await householdFetch(`/api/recipes/search?q=${encodeURIComponent(query.trim())}`, { credentials: 'same-origin' })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'Search failed')
       const mapped = data.recipes as Recipe[]
@@ -427,7 +455,7 @@ function Recipes({ recipes, setRecipes, members, preferences, pantry, onDetail, 
         ? onHand.map(item => `${item.name} (${item.fullness ? fullnessLabels[item.fullness] : `${item.amount} ${item.unit}`}${item.expiresAt ? `, expires ${item.expiresAt}` : ''})`).join('; ')
         : 'none confirmed yet'
       const household = `${members.filter(member => member.kind === 'human').length} people; allergies: ${allergies}; preferred cuisine: ${String(preferences.cuisine || 'flexible')}; cooking limit: ${String(preferences.cookingLimit || 45)} minutes; budget: ${String(preferences.budget || 'balanced')}; pantry on hand: ${pantrySummary}`
-      const response = await fetch('/api/recipes/generate', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: query.trim(), household }) })
+      const response = await householdFetch('/api/recipes/generate', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ prompt: query.trim(), household }) })
       const data = await response.json()
       if (!response.ok) throw new Error(data.error || 'AI recipe creation failed')
       setSourceResults([data.recipe as Recipe])
@@ -498,7 +526,7 @@ function Pantry({ pantry, sharedDraft, onConfirm, recipes, members, onDetail, on
     setScanningReceipt(true)
     try {
       const { data, mediaType } = await compressImageForUpload(file)
-      const response = await fetch('/api/pantry/scan-receipt', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: data, mediaType }) })
+      const response = await householdFetch('/api/pantry/scan-receipt', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image: data, mediaType }) })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Could not read that receipt')
       const items = (result.items || []) as { name: string; amount?: number; unit?: string }[]
@@ -736,7 +764,7 @@ function LoginDialog({ onAuthenticated, embedded=false }: { onAuthenticated: () 
   const submit = async (event: FormEvent) => {
     event.preventDefault(); setBusy(true); setError('')
     try {
-      const response = await fetch('/api/login', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, ...(embedded?{embedded:true}:{}) }) })
+      const response = await householdFetch('/api/login', { method: 'POST', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ password, ...(embedded?{embedded:true}:{}) }) })
       const result = await response.json()
       if (!response.ok) throw new Error(result.error || 'Unable to unlock')
       if(!await onAuthenticated())throw new Error('Your browser did not keep the embedded session. Open Hearth & Harvest directly.')

@@ -1,10 +1,11 @@
+import {householdFetch} from './tello-session'
 import { useEffect, useRef, useState } from 'react'
 import type { PantryItem } from './model'
 import {applyDraft,draftPatch,emptyDraft,conflictingIds,removeAcknowledged,finalizeDraft,isDraftEntries,type DraftEntries,type DraftSnapshot} from './pantry-draft'
 const key='hh-pantry-draft-v1'
 type Journal={remote:DraftSnapshot;pending:DraftEntries;conflicts?:string[]}
 function load():Journal {try{const x=JSON.parse(localStorage.getItem(key)||'null');if(x&&isDraftEntries(x.remote?.entries)&&Number.isSafeInteger(x.remote.revision)&&isDraftEntries(x.pending))return x}catch{}return {remote:emptyDraft,pending:{}}}
-async function request(method='GET',body?:unknown){const r=await fetch('/api/pantry/draft',{method,credentials:'same-origin',cache:'no-store',...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});const data=await r.json();return {ok:r.ok,status:r.status,data}}
+async function request(method='GET',body?:unknown){const r=await householdFetch('/api/pantry/draft',{method,credentials:'same-origin',cache:'no-store',...(body?{headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}:{})});const data=await r.json();return {ok:r.ok,status:r.status,data}}
 export function usePantryDraft(pantry:PantryItem[],shared:boolean){
  const [journal,setJournal]=useState(load),ref=useRef(journal),pantryRef=useRef(pantry);pantryRef.current=pantry
  const [status,setStatus]=useState(journal.conflicts?.length?'Another device edited the same items. Your changes are saved locally.':'Saved on this device'),[conflicts,setConflicts]=useState<string[]>(journal.conflicts||[])
