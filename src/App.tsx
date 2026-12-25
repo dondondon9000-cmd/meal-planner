@@ -1,4 +1,4 @@
-import { embeddedTello, TELLO_ORIGIN, readTelloNavigation } from './tello-bridge'
+import { embeddedTello, TELLO_ORIGIN, readTelloNavigation, telloManualView, telloNavigationResult, type Navigation } from './tello-bridge'
 import { acceptTelloGrant, clearTelloGrant, hasTelloGrant, householdFetch } from './tello-session'
 import { usePantryDraft } from './use-pantry-draft'
 import { bulkPutAway, allowedLocations } from './pantry-draft'
@@ -86,6 +86,9 @@ function useStoredState<T>(key: string, initial: T) {
 function App() {
   const [embedded] = useState(embeddedTello)
   const [room, setRoom] = useState<Room>('hearth')
+  const currentRoomRef=useRef<Room>('hearth')
+  const telloNavigationRef=useRef<Navigation|null>(null)
+  const manualNavigationEpoch=useRef(0)
   const [recipes, setRecipes] = useStoredState<Recipe[]>('hh-recipes', seedRecipes)
   const [members, setMembers] = useStoredState<Member[]>('hh-members', seedMembers)
   const [slots, setSlots] = useStoredState<MealSlot[]>('hh-slots', seedSlots)
@@ -105,6 +108,7 @@ function App() {
   const [preferences, setPreferences] = useStoredState<Record<string, unknown>>('hh-preferences', { cuisine: 'Flexible', cookingLimit: 45, budget: 'Balanced', weekBegins: 'Monday' })
   const [history, setHistory] = useStoredState<HistoryEvent[]>('hh-history', [])
   const [connection, setConnection] = useState<ConnectionState>('checking')
+  const connectionRef=useRef(connection);connectionRef.current=connection
   const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null)
   const [installed, setInstalled] = useState(() => window.matchMedia('(display-mode: standalone)').matches)
   const revisionRef = useRef(0)
@@ -242,7 +246,7 @@ function App() {
           if (!Array.isArray(payload.items) || !payload.items.length || payload.items.some(item => typeof item.name !== 'string' || !item.name.trim())) throw new Error('items must contain at least one non-empty name')
           const added = payload.items.map(item => ({ id: crypto.randomUUID(), name: item.name!.trim(), amount: 1, unit: 'each', category: item.category || 'Other', store: item.store || 'Walmart', checked: false, source: 'manual' as const }))
           setManualItems(current => [...current, ...added])
-          setRoom('shopping')
+          nav('shopping')
           return { added: added.map(item => ({ id: item.id, name: item.name, store: item.store })), count: added.length }
         },
       }, { signal: lifecycle.signal })).catch(() => undefined)
@@ -306,19 +310,37 @@ function App() {
     setAddTarget(null); notify(`${recipe.title} added to ${days[addTarget.day]} ${addTarget.kind.toLowerCase()}`)
   }
 
-  const nav = (next: Room) => { setRoom(next); window.scrollTo({ top: 0, behavior: 'smooth' }) }
+  const authenticated=()=>hasTelloGrant()&&remoteLoadedRef.current&&['online','saving'].includes(connectionRef.current)
+  const nav = (next: Room, source:'manual'|'tello'='manual') => {
+    const previous=currentRoomRef.current
+    currentRoomRef.current=next;setRoom(next);window.scrollTo({top:0,behavior:'smooth'})
+    if(source==='manual'&&previous!==next){
+      manualNavigationEpoch.current++
+      if(embedded){
+        const receipt=telloManualView(telloNavigationRef.current,next,authenticated(),previous)
+        if(receipt)window.parent.postMessage(receipt,TELLO_ORIGIN)
+      }
+    }
+  }
 
+  // Install the listener for the whole embedded lifetime; a connection state
+  // re-render must not cancel an outstanding navigation acknowledgement.
   useEffect(() => {
     if(!embedded)return
     let active=true
     const send=(data:object)=>window.parent.postMessage(data,TELLO_ORIGIN)
-    const ready=()=>send({type:'tello-grocery-ready',authenticated:hasTelloGrant()&&remoteLoadedRef.current&&['online','saving'].includes(connection)})
+    const ready=()=>send({type:'tello-grocery-ready',authenticated:authenticated()})
     const listener=async(event:MessageEvent)=>{
       if(event.origin!==TELLO_ORIGIN||event.source!==window.parent)return
       if(event.data?.type==='tello-grocery-ping'){ready();return}
       const request=readTelloNavigation(event,window.parent);if(!request)return
-      if(!hasTelloGrant()||!remoteLoadedRef.current||!['online','saving'].includes(connection)){send({type:'tello-grocery-result',id:request.id,room:request.room,ok:false,locked:true});return}
-      nav(request.room)
+      if(!authenticated()){send(telloNavigationResult(request,telloNavigationRef.current,currentRoomRef.current,false,false,false,false));return}
+      if(telloNavigationRef.current&&request.id<=telloNavigationRef.current.id){
+        send(telloNavigationResult(request,telloNavigationRef.current,currentRoomRef.current,true,false,false,false));return
+      }
+      telloNavigationRef.current=request
+      const epoch=manualNavigationEpoch.current
+      nav(request.room,'tello')
       let synced=true
       if(request.householdRevision!==undefined){
         if(savingRef.current||dirtyRef.current)synced=false
@@ -326,16 +348,24 @@ function App() {
           const response=await householdFetch('/api/state',{credentials:'same-origin',cache:'no-store'})
           if(!response.ok)throw Error()
           const payload=await response.json()
-          if(savingRef.current||dirtyRef.current||payload.revision<request.householdRevision)synced=false
+          if(!active||!authenticated()||savingRef.current||dirtyRef.current||!Number.isSafeInteger(payload.revision)||payload.revision<request.householdRevision)synced=false
           else if(payload.revision>revisionRef.current)applyRemoteState(payload)
         }catch{synced=false}
       }
-      if(request.draftRevision!==undefined)try{synced=(await sharedDraft.refresh(request.draftRevision))&&synced}catch{synced=false}
-      if(active){if(request.householdRevision!==undefined||request.draftRevision!==undefined)notify(synced?'Tello changes synced':'Tello saved the change. Your local edits are retained; waiting to sync.')
-        send({type:'tello-grocery-result',id:request.id,room:request.room,ok:true,synced})}
+      if(request.draftRevision!==undefined){
+        if(!active||!authenticated())synced=false
+        else try{synced=(await sharedDraft.refresh(request.draftRevision))&&synced}catch{synced=false}
+      }
+      if(!active)return
+      const result=telloNavigationResult(request,telloNavigationRef.current,currentRoomRef.current,authenticated(),epoch===manualNavigationEpoch.current,synced)
+      if(result.ok&&(request.householdRevision!==undefined||request.draftRevision!==undefined))notify(synced?'Tello changes synced':'Tello saved the change. Your local edits are retained; waiting to sync.')
+      send(result)
     }
-    window.addEventListener('message',listener);ready()
+    window.addEventListener('message',listener)
     return()=>{active=false;window.removeEventListener('message',listener)}
+  },[embedded])
+  useEffect(()=>{
+    if(embedded)window.parent.postMessage({type:'tello-grocery-ready',authenticated:authenticated()},TELLO_ORIGIN)
   },[embedded,connection])
   // Private embedded mode does not show or persist a demo as real household data.
   if(embedded&&(!remoteLoadedRef.current||connection==='locked'||connection==='checking'||!hasTelloGrant())){

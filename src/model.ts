@@ -67,17 +67,27 @@ export const fullnessLabels: Record<FullnessLevel, string> = {
   full: 'Full / new', three_quarters: 'Three-quarters', half: 'Half', quarter: 'Quarter', low: 'Low / almost gone',
 }
 
+// Expiration labels are calendar dates in the household's Central timezone.
+const pantryDateFormat = new Intl.DateTimeFormat('en-CA', {timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'})
+function pantryDateKey(instant:Date):string|null {
+  if(!Number.isFinite(instant.getTime()))return null
+  const parts=pantryDateFormat.formatToParts(instant)
+  const value=(type:string)=>parts.find(part=>part.type===type)?.value
+  return [value('year'),value('month'),value('day')].join('-')
+}
+function pantryEpochDay(value:string|null|undefined):number|null {
+  if(typeof value!=='string'||!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(value))return null
+  const millis=Date.parse(value+'T00:00:00Z')
+  return Number.isFinite(millis)&&new Date(millis).toISOString().slice(0,10)===value?millis/86_400_000:null
+}
 export function isExpired(item: PantryItem, today = new Date()): boolean {
-  if (!item.expiresAt) return false
-  return item.expiresAt < today.toISOString().slice(0, 10)
+  const remaining=daysUntilExpiration(item,today)
+  return remaining!==null&&remaining<0
 }
 
 export function daysUntilExpiration(item: PantryItem, today = new Date()): number | null {
-  if (!item.expiresAt) return null
-  const [y, m, d] = item.expiresAt.split('-').map(Number)
-  const target = new Date(y, (m || 1) - 1, d || 1)
-  const start = new Date(today.getFullYear(), today.getMonth(), today.getDate())
-  return Math.round((target.getTime() - start.getTime()) / 86_400_000)
+  const target=pantryEpochDay(item.expiresAt),start=pantryEpochDay(pantryDateKey(today))
+  return target===null||start===null?null:target-start
 }
 
 export function isExpiringSoon(item: PantryItem, withinDays = 30, today = new Date()): boolean {

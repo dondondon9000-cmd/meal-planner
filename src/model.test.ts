@@ -96,7 +96,7 @@ describe('isExpired', () => {
 
 describe('daysUntilExpiration / isExpiringSoon', () => {
   const item: PantryItem = { id: 'p', name: 'milk', amount: 1, unit: 'each', confirmed: true }
-  const today = new Date('2020-06-01')
+  const today = new Date('2020-06-01T12:00:00Z')
 
   it('returns null when there is no expiration date', () => {
     expect(daysUntilExpiration(item, today)).toBeNull()
@@ -110,6 +110,19 @@ describe('daysUntilExpiration / isExpiringSoon', () => {
   it('is expiring soon within the window, inclusive of today and the 30th day', () => {
     expect(isExpiringSoon({ ...item, expiresAt: '2020-06-01' }, 30, today)).toBe(true)
     expect(isExpiringSoon({ ...item, expiresAt: '2020-07-01' }, 30, today)).toBe(true)
+  })
+  it('uses the same Central date at UTC midnight and the actual household midnight', () => {
+    const exp = {...item,expiresAt:'2026-12-25'}
+    expect(daysUntilExpiration(exp,new Date('2026-12-26T05:59:59Z'))).toBe(0)
+    expect(isExpired(exp,new Date('2026-12-26T05:59:59Z'))).toBe(false)
+    expect(isExpiringSoon(exp,30,new Date('2026-12-26T05:59:59Z'))).toBe(true)
+    expect(daysUntilExpiration(exp,new Date('2026-12-26T06:00:00Z'))).toBe(-1)
+    expect(isExpired(exp,new Date('2026-12-26T06:00:00Z'))).toBe(true)
+    expect(daysUntilExpiration({...exp,expiresAt:'2026-02-30'},today)).toBeNull()
+  })
+  it('counts calendar days across both Central DST transitions', () => {
+    expect(daysUntilExpiration({...item,expiresAt:'2026-03-09'},new Date('2026-03-07T18:00:00Z'))).toBe(2)
+    expect(daysUntilExpiration({...item,expiresAt:'2026-11-02'},new Date('2026-10-31T18:00:00Z'))).toBe(2)
   })
   it('is not expiring soon past the window, or already expired', () => {
     expect(isExpiringSoon({ ...item, expiresAt: '2020-07-15' }, 30, today)).toBe(false)

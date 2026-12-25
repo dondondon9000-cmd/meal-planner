@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import {afterEach,beforeEach,expect,test,vi} from 'vitest'
-import {cleanup,render,screen,waitFor,act} from '@testing-library/react'
+import {cleanup,render,screen,waitFor,act,fireEvent} from '@testing-library/react'
 vi.mock('./tello-bridge',async original=>({...await original<typeof import('./tello-bridge')>(),embeddedTello:()=>true}))
 import App from './App'
 import {TELLO_ORIGIN} from './tello-bridge'
@@ -35,5 +35,38 @@ test('trusted Tello navigation opens real pantry and refreshes verified revision
  await waitFor(()=>expect(screen.getByRole('heading',{name:'Enchanted Pantry'})).toBeTruthy())
  await waitFor(()=>expect(screen.getByLabelText(/Synthetic apples/i)).toBeTruthy(),{timeout:4500})
  await waitFor(()=>expect(post.mock.calls.some(([x,origin])=>String(origin)===TELLO_ORIGIN&&x.type==='tello-grocery-result'&&x.id===2&&x.ok===true)).toBe(true))
+ expect(fetcher.mock.calls.every(([,i])=>!i?.method||i.method==='GET')).toBe(true)
+})
+
+test('awaited sync acknowledges superseded commands while manual room announcements track actual transitions',async()=>{
+ const post=vi.spyOn(window,'postMessage').mockImplementation(()=>{})
+ let release:(r:Response)=>void=()=>{}, delayed=false
+ const fetcher=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  expect(init?.method||'GET').toBe('GET')
+  if(String(input)==='/api/state'){
+   if(delayed)return new Promise<Response>(resolve=>{release=resolve;delayed=false})
+   return Response.json({state:plain,revision:1})
+  }
+  if(String(input)==='/api/pantry/draft')return Response.json({entries:{},revision:1})
+  throw Error('unexpected request')
+ })
+ vi.stubGlobal('fetch',fetcher);render(<App/>);grant(post)
+ await waitFor(()=>expect(screen.getByText(/Shared hearth · synced/)).toBeTruthy())
+ const navigate=(id:number,room:string,extra={})=>act(()=>window.dispatchEvent(new MessageEvent('message',{origin:TELLO_ORIGIN,source:window,data:{type:'tello-grocery-navigate',id,room,...extra}})))
+ const messages=()=>post.mock.calls.filter(([,origin])=>String(origin)===TELLO_ORIGIN).map(([message])=>message)
+ delayed=true
+ navigate(10,'pantry',{householdRevision:2})
+ await waitFor(()=>expect(screen.getByRole('heading',{name:'Enchanted Pantry'})).toBeTruthy())
+ fireEvent.click(screen.getByRole('button',{name:'Insights'}))
+ fireEvent.click(screen.getByRole('button',{name:'Pantry'}))
+ expect(messages().filter(x=>x.type==='tello-grocery-view')).toEqual([{type:'tello-grocery-view',id:10,room:'insights',authenticated:true},{type:'tello-grocery-view',id:10,room:'pantry',authenticated:true}])
+ await act(async()=>release(Response.json({state:plain,revision:2})))
+ await waitFor(()=>expect(messages()).toContainEqual({type:'tello-grocery-result',id:10,room:'pantry',ok:false,synced:false,stale:true,revisionSync:{householdRevision:2,verified:true}}))
+ navigate(10,'recipes')
+ expect(messages()).toContainEqual({type:'tello-grocery-result',id:10,room:'recipes',ok:false,synced:false,stale:true})
+ navigate(9,'household')
+ expect(messages()).toContainEqual({type:'tello-grocery-result',id:9,room:'household',ok:false,synced:false,stale:true})
+ navigate(11,'household')
+ expect(messages()).toContainEqual({type:'tello-grocery-result',id:11,room:'household',ok:true,synced:true})
  expect(fetcher.mock.calls.every(([,i])=>!i?.method||i.method==='GET')).toBe(true)
 })

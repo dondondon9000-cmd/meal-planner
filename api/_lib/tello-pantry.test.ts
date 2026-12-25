@@ -1,5 +1,5 @@
 import {test,expect} from 'vitest'
-import {authorized,draftAction,publicItem,snapshotPreview} from './tello-pantry'
+import {authorized,draftAction,publicItem,snapshotPreview,parseInventoryQuery,projectInventoryRead,matchesPantryRevisions} from './tello-pantry'
 const milk={id:'milk',name:'Milk',amount:1,unit:'gal',confirmed:false,note:'private note'}
 const eggs={id:'eggs',name:'Eggs',amount:12,unit:'each',confirmed:false}
 test('service key is strict and private notes are excluded',()=>{const key='a'.repeat(64);expect(authorized('Bearer '+key,key)).toBe(true);expect(authorized('Bearer '+'b'.repeat(64),key)).toBe(false);expect(authorized(undefined,key)).toBe(false);expect(publicItem(milk)).not.toHaveProperty('note')})
@@ -16,4 +16,68 @@ test('inventory reports all 85 records, pending only its own scope, and exact sh
  expect(inventoryRead(items,'pending','','',200).total).toBe(0)
  expect(inventoryRead(items,'inventory','','pantry shelf 2',200).total).toBe(45)
  expect(inventoryRead(items,'inventory','','',50).truncated).toBe(true)
+})
+
+test('explicit scope selection separates persisted snapshot from unchecked, changed, removed and checked draft records',()=>{
+ const pantry=[
+  {...milk,confirmed:true,location:'Fridge Shelf 1',expiresAt:'2026-12-28'},
+  {...eggs,confirmed:true,location:'Fridge Shelf 2'},
+  {id:'bread',name:'Bread',amount:2,unit:'loaf',confirmed:true,location:'Pantry Shelf 1'},
+  {id:'peas',name:'Peas',amount:3,unit:'bag',confirmed:true,location:'Deep Freezer 1'},
+ ]
+ const moved={...pantry[0],amount:2,location:'Fridge Shelf 3',expiresAt:'2026-12-31'}
+ const unchecked={...pantry[2],confirmed:false}
+ const pending={id:'rice',name:'Rice',amount:4,unit:'lb',confirmed:false}
+ const putAway={id:'tomatoes',name:'Tomatoes',amount:5,unit:'can',confirmed:true,location:'Pantry Shelf 2'}
+ const snapshot={pantry,entries:{milk:moved,eggs:null,bread:unchecked,rice:pending,tomatoes:putAway},revision:17,householdRevision:46}
+ const read=(op='inventory',scope?:string,filters={})=>projectInventoryRead(snapshot,parseInventoryQuery({op,...(scope?{scope}:{}),...filters}))
+ const saved=read('inventory','saved'),draft=read('inventory','draft'),waiting=read('pending')
+ expect(saved).toMatchObject({scope:'saved',revision:17,draftRevision:17,householdRevision:46,total:4,truncated:false,summary:{confirmed:4,unconfirmed:0}})
+ expect(saved.items.map(x=>x.id)).toEqual(['milk','eggs','bread','peas'])
+ expect(saved.items[0]).toMatchObject({amount:1,location:'Fridge Shelf 1',expiresAt:'2026-12-28'})
+ expect(saved.items[0]).not.toHaveProperty('note')
+ expect(draft).toMatchObject({scope:'draft',total:5,summary:{confirmed:3,unconfirmed:2}})
+ expect(draft.items.map(x=>x.id)).toEqual(['milk','bread','peas','rice','tomatoes'])
+ expect(draft.items[0]).toMatchObject({amount:2,location:'Fridge Shelf 3',expiresAt:'2026-12-31'})
+ expect(waiting).toMatchObject({scope:'waiting',total:2,summary:{confirmed:0,unconfirmed:2}})
+ expect(waiting.items.map(x=>x.id)).toEqual(['bread','rice'])
+ expect(read()).toEqual(draft) // legacy default must not alter proposal selection
+ expect(read('inventory','waiting')).toEqual(waiting)
+ expect(read('inventory','saved',{location:'refrigerator',limit:'1'})).toMatchObject({total:2,truncated:true,summary:{confirmed:2,unconfirmed:0},byLocation:{'Fridge Shelf 1':1,'Fridge Shelf 2':1}})
+ expect(read('inventory','draft',{location:'Fridge'})).toMatchObject({total:1,byLocation:{'Fridge Shelf 3':1}})
+ expect(read('pending','waiting',{location:'Unassigned'})).toMatchObject({total:1,items:[expect.objectContaining({id:'rice'})]})
+ expect(read('inventory','saved',{q:'tomatoes'}).total).toBe(0)
+ expect(read('inventory','draft',{q:'tomatoes'}).total).toBe(1)
+ expect(read('inventory','saved',{location:'Freezer'}).total).toBe(1)
+ expect(read('inventory','saved',{location:'Cabinets'}).total).toBe(0)
+ expect(snapshot.pantry).toEqual(pantry)
+})
+test('scope filters and malformed source fail closed, never fabricate empty inventory',()=>{
+ for(const input of [{op:'pending',scope:'saved'},{op:'pending',scope:'draft'},{op:'inventory',scope:'all'},{op:'inventory',scope:['saved']},{op:'inventory',location:'Moon'},{op:'inventory',location:['Fridge']},{op:'inventory',q:['milk']},{op:'inventory',limit:'201'},{op:'inventory',unexpected:'1'},{op:'delete'}])expect(()=>parseInventoryQuery(input)).toThrow()
+ const saved=parseInventoryQuery({op:'inventory',scope:'saved'})
+ for(const input of [null,{pantry:[],entries:{}},{pantry:null,entries:{},revision:1,householdRevision:1},{pantry:[milk,milk],entries:{},revision:1,householdRevision:1}])expect(()=>projectInventoryRead(input,saved)).toThrow()
+ expect(projectInventoryRead({pantry:[],entries:{},revision:1,householdRevision:2},saved)).toMatchObject({scope:'saved',total:0,truncated:false,summary:{confirmed:0,unconfirmed:0}})
+})
+test('new putaway and expiration proposals bind household revision without breaking legacy clients',()=>{
+ for(const op of ['bulk_putaway','set_expiry']){
+  expect(matchesPantryRevisions({op,revision:17,householdRevision:46},17,46)).toBe(true)
+  expect(matchesPantryRevisions({op,revision:17,householdRevision:45},17,46)).toBe(false)
+  expect(matchesPantryRevisions({op,revision:16,householdRevision:46},17,46)).toBe(false)
+  expect(matchesPantryRevisions({op,revision:17},17,46)).toBe(true)
+ }
+ for(const op of ['add_pending','remove_item','confirm_snapshot']){
+  expect(matchesPantryRevisions({op,revision:17,householdRevision:46},17,46)).toBe(true)
+  expect(matchesPantryRevisions({op,revision:17},17,46)).toBe(false)
+ }
+ expect(draftAction([milk,eggs],{op:'bulk_putaway',ids:['milk'],location:'Fridge Shelf 1',revision:17,householdRevision:46}).items[0]).toMatchObject({confirmed:true,location:'Fridge Shelf 1'})
+ expect(draftAction([milk,eggs],{op:'set_expiry',ids:['eggs'],expiresAt:'2026-12-30',revision:17,householdRevision:46}).items[0]).toMatchObject({expiresAt:'2026-12-30'})
+})
+
+test('valid saved rows survive absent, malformed or revisionless draft; strict views never do',()=>{
+ const saved=parseInventoryQuery({op:'inventory',scope:'saved'})
+ for(const partial of [{entries:null,revision:null},{entries:{},revision:0},{entries:{milk:{...milk,id:'wrong'}},revision:1},{entries:{milk:{...milk,name:''}},revision:1}]){
+  const input={pantry:[milk],householdRevision:2,...partial}
+  expect(projectInventoryRead(input,saved)).toMatchObject({scope:'saved',draftAvailable:false,draftRevision:null,revision:null,total:1,householdRevision:2})
+  for(const scope of ['draft','waiting'])expect(()=>projectInventoryRead(input,parseInventoryQuery({op:'inventory',scope}))).toThrow()
+ }
 })
