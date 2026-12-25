@@ -52,6 +52,25 @@ export async function readState() {
   return { state: rows[0].state as AppState, revision: Number(rows[0].revision), updatedAt: rows[0].updated_at }
 }
 
+// Private recipe GET adapters never initialize, seed demo data, or fetch
+// unrelated household fields. A missing/malformed source must stay unavailable.
+export async function readExistingRecipeLibrary(): Promise<unknown[]> {
+  const sql = client()
+  const rows = await sql`select state->'recipes' as recipes from household_app_state where household_key = 'primary'`
+  if (rows.length !== 1 || !Array.isArray(rows[0].recipes)) throw new Error('Recipe library unavailable')
+  return rows[0].recipes
+}
+
+export async function readExistingRecipeMatchState(): Promise<Pick<AppState,'recipes'|'pantry'|'members'>> {
+  const sql = client()
+  const rows = await sql`select state->'recipes' as recipes, state->'pantry' as pantry,
+      state->'members' as members from household_app_state where household_key = 'primary'`
+  if (rows.length !== 1 || !Array.isArray(rows[0].recipes) || !Array.isArray(rows[0].pantry) || !Array.isArray(rows[0].members)) {
+    throw new Error('Recipe matching source unavailable')
+  }
+  return { recipes: rows[0].recipes, pantry: rows[0].pantry, members: rows[0].members }
+}
+
 export async function writeState(state: AppState, expectedRevision?: number) {
   await ensureStateTable()
   const sql = client()
