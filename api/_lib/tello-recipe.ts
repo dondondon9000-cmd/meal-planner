@@ -1,15 +1,17 @@
 import { searchMealDb, lookupMealDb } from './mealdb.js'
 import { matchRecipesToPantry, type Recipe, type PantryItem, type Member } from '../../src/model.js'
-import { readState, writeState } from './db.js'
+import { readState, writeState, readExistingRecipeLibrary, readExistingRecipeMatchState } from './db.js'
 export const recipeSummary=(r:Recipe)=>({id:r.id,title:r.title,cuisine:r.cuisine,source:r.sourceType,sourceName:r.source??null,sourceUrl:r.sourceUrl??null,ingredients:r.ingredients.map(x=>x.name).slice(0,20)})
 export const searchRecipeResults=async(q:string)=>{if(q.length<2||q.length>80)throw Error('Use a meal name with 2–80 characters.');return (await searchMealDb(q)).map(recipeSummary)}
 export async function recipeRead(op:string,q:string){
  if(op==='recipe_search')return {source:'TheMealDB',recipes:await searchRecipeResults(q),notice:'Review actual ingredients and labels before use.'};
- const {state}=await readState();
- const recipes=state.recipes as Recipe[];
- if(op==='recipe_library')return {source:'Recipe library',recipes:recipes.filter(x=>!q||x.title.toLowerCase().includes(q.toLowerCase())).slice(0,30).map(recipeSummary),total:recipes.length};
+ if(op==='recipe_library'){
+  const recipes=await readExistingRecipeLibrary() as Recipe[];
+  return {source:'Recipe library',recipes:recipes.filter(x=>!q||x.title.toLowerCase().includes(q.toLowerCase())).slice(0,30).map(recipeSummary),total:recipes.length};
+ }
  if(op==='recipe_matches'){
-  const matches=matchRecipesToPantry(recipes,state.pantry as PantryItem[],state.members as Member[]).filter(x=>!x.conflict).slice(0,5)
+  const state=await readExistingRecipeMatchState();
+  const matches=matchRecipesToPantry(state.recipes as Recipe[],state.pantry as PantryItem[],state.members as Member[]).filter(x=>!x.conflict).slice(0,5)
   return {source:'Saved recipe library matched to confirmed pantry',recipes:matches.map(x=>({...recipeSummary(x.recipe),matched:x.matched,total:x.total,missing:x.missing.map(i=>i.name)})),notice:'Ingredient matching is approximate; verify quantities and labels.'}
  }
  throw Error('Unknown recipe read')
