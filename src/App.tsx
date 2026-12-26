@@ -719,7 +719,7 @@ function PantryRow({ item, onToggleConfirmed, onChangeName, onChangeAmount, onCh
       </div>
       <div className="pantry-item-bottom">
         <input className="qty" type="number" value={item.amount} min="0" step="0.125" onChange={e => onChangeAmount(Number(e.target.value))} />
-        <select value={item.unit} onChange={e => onChangeUnit(e.target.value)}><option>each</option><option>cup</option><option>tbsp</option><option>tsp</option><option>can</option><option>oz</option><option>lb</option><option>clove</option><option>package</option><option>bag</option></select>
+        <select value={item.unit} onChange={e => onChangeUnit(e.target.value)}>{Array.from(new Set(['each','cup','tbsp','tsp','can','oz','lb','clove','package','bag','packet','carton','bottle','jar','box','gallon',item.unit])).map(unit => <option key={unit} value={unit}>{unit}</option>)}</select>
         <button className="plain-icon" aria-label={`Details for ${item.name}`} onClick={onEdit}><NotebookPen size={16} /></button>
       </div>
     </div>
