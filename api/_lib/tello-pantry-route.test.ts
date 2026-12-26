@@ -1,3 +1,5 @@
+import {createHmac} from 'node:crypto'
+import {canonical} from './tello-legacy-proof.js'
 import { beforeEach, afterEach, test, expect, vi } from 'vitest'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 const mocks=vi.hoisted(()=>({sql:vi.fn(),ensure:vi.fn(),recipeRead:vi.fn(),recipeSave:vi.fn()}))
@@ -6,7 +8,8 @@ vi.mock('./db.js',()=>({ensureStateTable:mocks.ensure}))
 vi.mock('./tello-recipe.js',()=>({recipeRead:mocks.recipeRead,recipeSave:mocks.recipeSave}))
 vi.mock('./auth.js',()=>({noStore:vi.fn()}))
 import handler from '../tello-pantry'
-const key='f'.repeat(64)
+const key='f'.repeat(64),proofKey='e'.repeat(64)
+const sign=(body:unknown)=>{const expiry=String(Date.now()+45000),nonce='fixture-claim-id-123456';return 'v1.'+expiry+'.'+nonce+'.'+createHmac('sha256',proofKey).update('tello-legacy-confirmed:v1:'+expiry+':'+nonce+':'+canonical(body)).digest('hex')}
 const milk={id:'milk',name:'Milk',amount:1,unit:'gal',confirmed:true,location:'Fridge Shelf 1'}
 const removed={id:'apples',name:'Apples',amount:2,unit:'each',confirmed:true,location:'Pantry Shelf 2'}
 const rice={id:'rice',name:'Rice',amount:4,unit:'lb',confirmed:false}
@@ -14,7 +17,7 @@ const checked={id:'beans',name:'Beans',amount:5,unit:'can',confirmed:true,locati
 const moved={...milk,amount:2,location:'Fridge Shelf 3'}
 const fixture={pantry:[milk,removed],entries:{milk:moved,apples:null,rice,beans:checked},household_revision:'46',draft_revision:'17'}
 beforeEach(()=>{
- vi.stubEnv('TELLO_PANTRY_SERVICE_KEY',key)
+ vi.stubEnv('TELLO_PANTRY_SERVICE_KEY',key);vi.stubEnv('TELLO_LEGACY_CONFIRMATION_KEY',proofKey)
  vi.stubEnv('DATABASE_URL','postgres://invalid.example/fixture-only')
  mocks.sql.mockReset();mocks.ensure.mockReset();mocks.recipeRead.mockReset();mocks.recipeSave.mockReset()
  mocks.sql.mockImplementation(async(parts:TemplateStringsArray)=>{
@@ -24,9 +27,9 @@ beforeEach(()=>{
  })
 })
 afterEach(()=>vi.unstubAllEnvs())
-async function call(query:Record<string,unknown>,method='GET',body?:unknown,authorization='Bearer '+key){
+async function call(query:Record<string,unknown>,method='GET',body?:unknown,authorization='Bearer '+key,proof=true){
  let code=200,data:unknown
- const req={query,method,body,headers:{authorization}} as unknown as VercelRequest
+ const req={query,method,body,headers:{authorization,...(body&&proof?{'x-tello-confirmation-proof':sign(body)}:{})}} as unknown as VercelRequest
  const res={status(n:number){code=n;return res},json(x:unknown){data=x;return res},setHeader(){return res}} as unknown as VercelResponse
  await handler(req,res)
  return {code,data}
@@ -58,14 +61,14 @@ test('snapshot preview never changes storage; reports matched revision and unche
  expect(p).toMatchObject({code:200,data:{revision:17,draftRevision:17,householdRevision:46,total:2,remaining:1,added:[expect.objectContaining({id:'beans'})],removed:[expect.objectContaining({id:'apples'})],changed:[expect.objectContaining({id:'milk',amount:2})]}})
  expect(mocks.sql).toHaveBeenCalledTimes(1);expect(mocks.ensure).not.toHaveBeenCalled()
 })
-test('stale supplied household revision blocks mutation; legacy draft-only putaway remains compatible',async()=>{
+test('stale supplied household revision blocks mutation; legacy draft-only and unsigned putaway fail closed',async()=>{
  mocks.sql.mockImplementation(async(parts:TemplateStringsArray,...values:unknown[])=>{
   const sql=parts.join(' ')
   if(sql.startsWith('SELECT h.state'))return [fixture]
   if(/^CREATE |^INSERT /.test(sql))return []
-  if(sql.startsWith('UPDATE household_pantry_draft')){
-   expect(values[1]).toBe(17);expect(values[2]).toBe(46)
-   const entries=JSON.parse(String(values[0]))
+  if(sql.includes('UPDATE household_pantry_draft')){
+   expect(values[0]).toBe(17);expect(values[1]).toBe(46);expect(Number(values[2])).toBeGreaterThan(Date.now());expect(sql).toContain('clock_timestamp()')
+   const entries=JSON.parse(String(values[3]))
    return [{entries,revision:'18'}]
   }
   throw Error('Unexpected SQL')
@@ -73,7 +76,10 @@ test('stale supplied household revision blocks mutation; legacy draft-only putaw
  const stale=await call({},'POST',{op:'bulk_putaway',revision:17,householdRevision:45,ids:['rice'],location:'Pantry Shelf 1'})
  expect(stale.code).toBe(409)
  expect(mocks.sql.mock.calls.some(([p])=>(p as string[]).join(' ').startsWith('UPDATE '))).toBe(false)
- const ok=await call({},'POST',{op:'bulk_putaway',revision:17,ids:['rice'],location:'Pantry Shelf 1'})
+ const body={op:'bulk_putaway',revision:17,householdRevision:46,ids:['rice'],location:'Pantry Shelf 1'}
+ expect((await call({},'POST',body,'Bearer '+key,false)).code).toBe(403)
+ expect((await call({},'POST',{...body,householdRevision:undefined})).code).toBe(403)
+ const ok=await call({},'POST',body)
  expect(ok).toMatchObject({code:200,data:{ok:true,verified:true,revision:18,draftRevision:18,householdRevision:46,items:[expect.objectContaining({id:'rice',confirmed:true,location:'Pantry Shelf 1'})]}})
  expect(fixture.pantry).toEqual([milk,removed])
 })

@@ -71,13 +71,12 @@ export function projectInventoryRead(input:unknown,q:InventoryQuery){
  const {pantry,entries,revision,householdRevision}=validatePantryReadSnapshot(input)
  return {scope:q.scope,revision,draftRevision:revision,draftAvailable:true,householdRevision,...inventoryRead(applyDraft(pantry,entries),q.scope==='waiting'?'pending':'inventory',q.q,q.location,q.limit)}
 }
-// New proposal clients bind both revisions to every write. Older
-// putaway/expiry previews only sent draft revision; preserve their behavior.
+// Every confirmed private write requires both current revisions; legacy draft-only writes fail closed.
 export function matchesPantryRevisions(body:unknown,draftRevision:number,householdRevision:number):boolean{
  if(!body||typeof body!=='object'||Array.isArray(body))return false
  const b=body as {op?:string;revision?:number;householdRevision?:number}
  if(!validRev(b.revision)||!validRev(draftRevision)||!validRev(householdRevision)||b.revision!==draftRevision)return false
- return b.householdRevision===undefined&&!['add_pending','remove_item','confirm_snapshot'].includes(b.op||'')||validRev(b.householdRevision)&&b.householdRevision===householdRevision
+ return validRev(b.householdRevision)&&b.householdRevision===householdRevision
 }
 export function snapshotPreview(pantry:PantryItem[],items:PantryItem[]){
  const finished=finalizeDraft(pantry,items)
@@ -85,7 +84,11 @@ export function snapshotPreview(pantry:PantryItem[],items:PantryItem[]){
  const added=finished.pantry.filter(i=>!previous.has(i.id)).map(publicItem)
  const removed=pantry.filter(i=>!next.has(i.id)).map(publicItem)
  const changed=finished.pantry.filter(i=>previous.has(i.id)&&!same(previous.get(i.id),i)).map(publicItem)
- return {finished,added,removed,changed,remaining:Object.keys(finished.remaining).length,total:finished.pantry.length}
+ const changedBefore=changed.map(i=>publicItem(previous.get(i.id)!))
+ // Private notes/fullness are not exposed by this legacy projection. Do not
+ // silently confirm edits we cannot show in the exact Tello preview.
+ const hiddenChange=finished.pantry.some(i=>{const old=previous.get(i.id);return (old?.note??null)!==(i.note??null)||(old?.fullness??null)!==(i.fullness??null)})||pantry.some(i=>!next.has(i.id)&&(i.note!=null||i.fullness!=null))
+ return {finished,added,removed,changed,changedBefore,hiddenChange,remaining:Object.keys(finished.remaining).length,total:finished.pantry.length}
 }
 export function draftAction(items:PantryItem[],body:unknown):{changes:DraftEntries,items:ReturnType<typeof publicItem>[]} {
  if(!body||typeof body!=='object'||Array.isArray(body))throw Error('Invalid operation')
