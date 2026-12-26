@@ -102,3 +102,16 @@ test('missing optional draft relation falls back to official-only SQL without wr
  expect((await call({op:'pending'})).code).toBe(503)
  expect(mocks.ensure).not.toHaveBeenCalled()
 })
+
+test('scoped put-away requires exact owner proof and atomically commits only the approved selected item',async()=>{
+ const body={op:'putaway_save',revision:17,householdRevision:46,ids:['rice'],location:'Pantry Shelf 1',expiresAt:'2027-01-01'};
+ expect((await call({},'POST',body,'Bearer '+key,false)).code).toBe(403);expect(mocks.sql).not.toHaveBeenCalled();
+ mocks.sql.mockImplementation(async(parts:TemplateStringsArray,...values:unknown[])=>{
+  const q=parts.join(' ');if(q.startsWith('SELECT h.state'))return [fixture];
+  expect(q).toContain('UPDATE household_app_state');expect(q).toContain('UPDATE household_pantry_draft');expect(q).toContain('clock_timestamp()');
+  expect(values.slice(0,2)).toEqual([17,46]);const pantry=JSON.parse(String(values[3])),entries=JSON.parse(String(values[4]));
+  expect(pantry).toEqual([milk,removed,{...rice,confirmed:true,location:'Pantry Shelf 1',expiresAt:'2027-01-01'}]);expect(entries).toEqual({milk:moved,apples:null,beans:checked});
+  return [{state:{pantry},household_revision:'47',entries,draft_revision:'18'}];
+ });
+ const answer=await call({},'POST',body);expect(answer).toMatchObject({code:200,data:{verified:true,scope:'official scoped put-away',revision:18,householdRevision:47,items:[{id:'rice',location:'Pantry Shelf 1',expiresAt:'2027-01-01'}]}});
+});

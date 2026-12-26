@@ -33,7 +33,7 @@ test('trusted Tello navigation opens real pantry and refreshes verified revision
  rev=2;entries={test:{id:'test',name:'Synthetic apples',amount:3,unit:'each',confirmed:false}}
  act(()=>nav(TELLO_ORIGIN,{type:'tello-grocery-navigate',id:2,room:'pantry',draftRevision:2}))
  await waitFor(()=>expect(screen.getByRole('heading',{name:'Enchanted Pantry'})).toBeTruthy())
- await waitFor(()=>expect(screen.getByLabelText(/Synthetic apples/i)).toBeTruthy(),{timeout:4500})
+ await waitFor(()=>expect(screen.getByRole('checkbox',{name:/Synthetic apples/i})).toBeTruthy(),{timeout:4500})
  await waitFor(()=>expect(post.mock.calls.some(([x,origin])=>String(origin)===TELLO_ORIGIN&&x.type==='tello-grocery-result'&&x.id===2&&x.ok===true)).toBe(true))
  expect(fetcher.mock.calls.every(([,i])=>!i?.method||i.method==='GET')).toBe(true)
 })
