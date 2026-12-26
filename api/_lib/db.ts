@@ -88,3 +88,15 @@ export async function writeState(state: AppState, expectedRevision?: number) {
     returning revision, updated_at`
   return { revision: Number(rows[0].revision), updatedAt: rows[0].updated_at }
 }
+
+export async function readExistingRecipeRevision():Promise<{recipes:unknown[];revision:number}>{
+ const sql=client(),rows=await sql`SELECT state->'recipes' AS recipes,revision FROM household_app_state WHERE household_key='primary'`
+ if(rows.length!==1||!Array.isArray(rows[0].recipes)||!Number.isSafeInteger(Number(rows[0].revision))||Number(rows[0].revision)<1)throw Error('Recipe library unavailable')
+ return {recipes:rows[0].recipes,revision:Number(rows[0].revision)}
+}
+export async function writeExistingRecipes(recipes:unknown[],expectedRevision:number,proofExpiry:number){
+ const sql=client(),rows=await sql`WITH locked AS MATERIALIZED (SELECT household_key FROM household_app_state WHERE household_key='primary' AND revision=${expectedRevision} FOR UPDATE),
+  permitted AS MATERIALIZED (SELECT household_key FROM locked WHERE clock_timestamp()<to_timestamp(${proofExpiry}::double precision/1000))
+  UPDATE household_app_state SET state=jsonb_set(state,'{recipes}',${JSON.stringify(recipes)}::jsonb),revision=revision+1,updated_at=now() WHERE household_key='primary' AND EXISTS(SELECT 1 FROM permitted) RETURNING state->'recipes' AS recipes,revision`
+ return rows.length===1?{recipes:rows[0].recipes as unknown[],revision:Number(rows[0].revision)}:null
+}

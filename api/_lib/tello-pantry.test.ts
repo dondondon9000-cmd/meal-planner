@@ -58,12 +58,12 @@ test('scope filters and malformed source fail closed, never fabricate empty inve
  for(const input of [null,{pantry:[],entries:{}},{pantry:null,entries:{},revision:1,householdRevision:1},{pantry:[milk,milk],entries:{},revision:1,householdRevision:1}])expect(()=>projectInventoryRead(input,saved)).toThrow()
  expect(projectInventoryRead({pantry:[],entries:{},revision:1,householdRevision:2},saved)).toMatchObject({scope:'saved',total:0,truncated:false,summary:{confirmed:0,unconfirmed:0}})
 })
-test('new putaway and expiration proposals bind household revision without breaking legacy clients',()=>{
+test('new putaway and expiration proposals bind household revision and reject legacy draft-only writes',()=>{
  for(const op of ['bulk_putaway','set_expiry']){
   expect(matchesPantryRevisions({op,revision:17,householdRevision:46},17,46)).toBe(true)
   expect(matchesPantryRevisions({op,revision:17,householdRevision:45},17,46)).toBe(false)
   expect(matchesPantryRevisions({op,revision:16,householdRevision:46},17,46)).toBe(false)
-  expect(matchesPantryRevisions({op,revision:17},17,46)).toBe(true)
+  expect(matchesPantryRevisions({op,revision:17},17,46)).toBe(false)
  }
  for(const op of ['add_pending','remove_item','confirm_snapshot']){
   expect(matchesPantryRevisions({op,revision:17,householdRevision:46},17,46)).toBe(true)
