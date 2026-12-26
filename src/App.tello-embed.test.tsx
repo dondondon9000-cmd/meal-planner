@@ -30,10 +30,10 @@ test('trusted Tello navigation opens real pantry and refreshes verified revision
  await waitFor(()=>expect(fetcher.mock.calls.some(c=>String(c[0])==='/api/pantry/draft')).toBe(true))
  function nav(origin:string,data:object){window.dispatchEvent(new MessageEvent('message',{origin,source:window,data}))}
  act(()=>nav('https://wrong.example',{type:'tello-grocery-navigate',id:1,room:'pantry'}));expect(screen.queryByRole('heading',{name:'Enchanted Pantry'})).toBeNull()
- rev=2;entries={test:{id:'test',name:'Synthetic apples',amount:3,unit:'each',confirmed:false}}
+ rev=2;entries={test:{id:'test',name:'Synthetic apples',amount:3,unit:'packet',confirmed:false}}
  act(()=>nav(TELLO_ORIGIN,{type:'tello-grocery-navigate',id:2,room:'pantry',draftRevision:2}))
  await waitFor(()=>expect(screen.getByRole('heading',{name:'Enchanted Pantry'})).toBeTruthy())
- await waitFor(()=>expect(screen.getByLabelText(/Synthetic apples/i)).toBeTruthy(),{timeout:4500})
+ await waitFor(()=>expect(screen.getByRole('checkbox',{name:/Synthetic apples.*packet/i})).toBeTruthy(),{timeout:4500});fireEvent.click(screen.getByRole('button',{name:'Edit items in this list'}));expect(screen.getByDisplayValue('packet')).toBeTruthy()
  await waitFor(()=>expect(post.mock.calls.some(([x,origin])=>String(origin)===TELLO_ORIGIN&&x.type==='tello-grocery-result'&&x.id===2&&x.ok===true)).toBe(true))
  expect(fetcher.mock.calls.every(([,i])=>!i?.method||i.method==='GET')).toBe(true)
 })

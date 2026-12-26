@@ -81,3 +81,19 @@ test('valid saved rows survive absent, malformed or revisionless draft; strict v
   for(const scope of ['draft','waiting'])expect(()=>projectInventoryRead(input,parseInventoryQuery({op:'inventory',scope}))).toThrow()
  }
 })
+
+import {scopedPutaway} from './tello-pantry'
+test('needs-location combines new waiting and old unassigned once, excludes assigned confirmed rows',()=>{
+ const unassigned={id:'old',name:'Old',amount:1,unit:'each',confirmed:true};const waiting={...eggs,id:'new'};const assigned={...milk,confirmed:true,location:'Fridge Shelf 1'};
+ const r=projectInventoryRead({pantry:[unassigned,assigned],entries:{new:waiting},revision:7,householdRevision:9},parseInventoryQuery({op:'inventory',scope:'needs_location'}));
+ expect(r.items.map(i=>i.id)).toEqual(['old','new']);expect(r.total).toBe(2);
+});
+test('scoped save writes only selected item location and expiry, retains unrelated drafts and existing hidden changes',()=>{
+ const old={id:'old',name:'Old',amount:1,unit:'each',confirmed:true};const other={...eggs,id:'another'};const next={...eggs,id:'new',expiresAt:'2027-01-01'};
+ const draft={old:{...old,note:'manual note'},another:other,new:next};
+ const a=scopedPutaway([old],draft,{op:'putaway_save',ids:['old'],location:'Pantry Shelf 1',expiresAt:'2027-01-02'});
+ expect(a.pantry).toEqual([{...old,location:'Pantry Shelf 1',expiresAt:'2027-01-02'}]);expect(a.remaining).toEqual({...draft,old:{...draft.old,location:'Pantry Shelf 1',expiresAt:'2027-01-02'}});
+ expect(()=>scopedPutaway([old],{...draft,old:{...draft.old,amount:2}},{op:'putaway_save',ids:['old'],location:'Pantry Shelf 1'})).toThrow(/conflicting manual/);
+ const b=scopedPutaway([old],draft,{op:'putaway_save',ids:['new'],location:'Pantry Shelf 1'});expect(b.pantry).toEqual([old,{...next,confirmed:true,location:'Pantry Shelf 1'}]);expect(b.remaining).toEqual({old:draft.old,another:other});
+ expect(()=>scopedPutaway(b.pantry,b.remaining,{op:'putaway_save',ids:['new'],location:'Pantry Shelf 1'})).toThrow();
+});

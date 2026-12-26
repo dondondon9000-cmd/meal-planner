@@ -7,7 +7,7 @@ export const publicItem=(item:PantryItem)=>({id:item.id,name:item.name,amount:it
 // "draft" overlays pending edits, including checked items not yet finalized;
 // "waiting" contains only unchecked rows in that overlay. Never infer a saved
 // scope from the checked flag or a draft scope from an absent location.
-export type PantryScope='saved'|'draft'|'waiting'
+export type PantryScope='saved'|'draft'|'waiting'|'needs_location'
 export type InventoryQuery={scope:PantryScope;q:string;location:string;limit:number}
 export type PantryReadSnapshot={pantry:PantryItem[];entries:DraftEntries;revision:number;householdRevision:number}
 const zones=['pantry','fridge','deep freezer','deep freezer 1','deep freezer 2','cabinet','spice shelf','unassigned']
@@ -20,7 +20,7 @@ export function parseInventoryQuery(raw:Record<string,unknown>):InventoryQuery {
  // Keep legacy inventory-without-scope draft semantics for older mutation
  // previews. Updated clients must request scope=saved explicitly.
  const scope=raw.scope===undefined?(raw.op==='pending'?'waiting':'draft'):raw.scope
- if((scope!=='saved'&&scope!=='draft'&&scope!=='waiting')||(raw.op==='pending'&&scope!=='waiting'))throw Error('Invalid or contradictory inventory scope')
+ if((scope!=='saved'&&scope!=='draft'&&scope!=='waiting'&&scope!=='needs_location')||(raw.op==='pending'&&scope!=='waiting'))throw Error('Invalid or contradictory inventory scope')
  if(raw.q!==undefined&&(typeof raw.q!=='string'||raw.q.length>120))throw Error('Invalid inventory search')
  if(raw.location!==undefined&&(typeof raw.location!=='string'||raw.location.length>60))throw Error('Invalid inventory location')
  const location=locationKey(typeof raw.location==='string'?raw.location:'')
@@ -69,7 +69,7 @@ export function projectInventoryRead(input:unknown,q:InventoryQuery){
   return {scope:q.scope,revision,draftRevision:revision,draftAvailable:revision!==null,householdRevision,...inventoryRead(pantry,'inventory',q.q,q.location,q.limit)}
  }
  const {pantry,entries,revision,householdRevision}=validatePantryReadSnapshot(input)
- return {scope:q.scope,revision,draftRevision:revision,draftAvailable:true,householdRevision,...inventoryRead(applyDraft(pantry,entries),q.scope==='waiting'?'pending':'inventory',q.q,q.location,q.limit)}
+ const rows=applyDraft(pantry,entries);return {scope:q.scope,revision,draftRevision:revision,draftAvailable:true,householdRevision,...inventoryRead(q.scope==='needs_location'?rows.filter(i=>!i.confirmed||!i.location):rows,q.scope==='waiting'?'pending':'inventory',q.q,q.location,q.limit)}
 }
 // Every confirmed private write requires both current revisions; legacy draft-only writes fail closed.
 export function matchesPantryRevisions(body:unknown,draftRevision:number,householdRevision:number):boolean{
@@ -94,8 +94,9 @@ export function draftAction(items:PantryItem[],body:unknown):{changes:DraftEntri
  if(!body||typeof body!=='object'||Array.isArray(body))throw Error('Invalid operation')
  const p=body as {op?:string;ids?:string[];location?:string;expiresAt?:string;revision?:number;householdRevision?:number;name?:string;amount?:number;unit?:string}
  if(p.op==='add_pending'){
-  if(Object.keys(p).some(k=>!['op','revision','householdRevision','name','amount','unit'].includes(k))||typeof p.name!=='string'||!p.name.trim()||p.name.length>240||typeof p.amount!=='number'||!Number.isFinite(p.amount)||p.amount<=0||p.amount>10000||typeof p.unit!=='string'||!p.unit.trim()||p.unit.length>60)throw Error('Provide a grocery name, positive amount and unit')
-  const item:PantryItem={id:'tello-'+randomUUID(),name:p.name.trim(),amount:p.amount,unit:p.unit.trim(),confirmed:false}
+  if(Object.keys(p).some(k=>!['op','revision','householdRevision','name','amount','unit','expiresAt'].includes(k))||typeof p.name!=='string'||!p.name.trim()||p.name.length>240||typeof p.amount!=='number'||!Number.isFinite(p.amount)||p.amount<=0||p.amount>10000||typeof p.unit!=='string'||!p.unit.trim()||p.unit.length>60)throw Error('Provide a grocery name, positive amount and unit')
+  if(p.expiresAt!==undefined&&(typeof p.expiresAt!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(p.expiresAt)||isNaN(Date.parse(p.expiresAt))||new Date(p.expiresAt).toISOString().slice(0,10)!==p.expiresAt))throw Error('Provide a valid expiration date');
+  const item:PantryItem={id:'tello-'+randomUUID(),name:p.name.trim(),amount:p.amount,unit:p.unit.trim(),confirmed:false,...(p.expiresAt!==undefined?{expiresAt:p.expiresAt}:{})}
   return {changes:{[item.id]:item},items:[publicItem(item)]}
  }
  if(!Number.isSafeInteger(p.revision)||Number(p.revision)<1||!Array.isArray(p.ids)||p.ids.length<1||p.ids.length>50||p.ids.some(x=>typeof x!=='string'||x.length>120)||new Set(p.ids).size!==p.ids.length||p.ids.some(id=>!items.some(i=>i.id===id)))throw Error('Use current revision and exact distinct item IDs')
@@ -113,4 +114,22 @@ export function draftAction(items:PantryItem[],body:unknown):{changes:DraftEntri
  }else throw Error('Action not allowlisted')
  const changes=draftPatch(items,next);if(!isDraftEntries(changes))throw Error('Invalid resulting item')
  return {changes,items:next.filter(i=>ids.has(i.id)).map(publicItem)}
+}
+
+// Save exactly the approved IDs, never the whole overlay. Existing official
+// items retain unrelated draft edits; newly added rows become official.
+export function scopedPutaway(pantry:PantryItem[],entries:DraftEntries,body:unknown){
+ const b=body as {op?:string;ids?:string[];location?:string;revision?:number;householdRevision?:number;expiresAt?:string};
+ if(!b||b.op!=='putaway_save'||Object.keys(b).some(k=>!['op','ids','location','revision','householdRevision','expiresAt'].includes(k))||!Array.isArray(b.ids)||b.ids.length<1||b.ids.length>50||b.ids.some(x=>typeof x!=='string'||x.length>120)||new Set(b.ids).size!==b.ids.length||typeof b.location!=='string'||!allowedLocations.includes(b.location))throw Error('Choose exact distinct items and a valid shelf');
+ if(b.expiresAt!==undefined&&(typeof b.expiresAt!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(b.expiresAt)||isNaN(Date.parse(b.expiresAt))||new Date(b.expiresAt).toISOString().slice(0,10)!==b.expiresAt||b.ids.length!==1))throw Error('Provide one exact item and valid expiration date');
+ const current=applyDraft(pantry,entries),saved=new Map(pantry.map(i=>[i.id,i])),remaining={...entries};
+ for(const id of b.ids){
+  const item=current.find(i=>i.id===id);if(!item||item.confirmed&&item.location)throw Error('The exact item is not waiting or missing a shelf');
+  const old=saved.get(id);if(old&&(old.name!==item.name||old.amount!==item.amount||old.unit!==item.unit))throw Error('This item has conflicting manual name, quantity or unit edits. Review them before saving its shelf.');if(!old&&(item.note!=null||item.fullness!=null))throw Error('Review this new item and its additional details manually before saving');
+  const update={location:b.location,confirmed:true,...(b.expiresAt!==undefined?{expiresAt:b.expiresAt}:{})};
+  const official={...(old||item),...update};const overlay={...item,...update};saved.set(id,official);
+  if(same(official,overlay))delete remaining[id];else remaining[id]=overlay;
+ }
+ const next=[...saved.values()];if(!isDraftEntries(remaining)||next.some(i=>!isDraftEntries({[i.id]:i})))throw Error('Invalid resulting pantry');
+ return {pantry:next,remaining,items:b.ids.map(id=>publicItem(saved.get(id)!))};
 }

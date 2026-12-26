@@ -594,10 +594,8 @@ function Pantry({ pantry, sharedDraft, onConfirm, recipes, members, onDetail, on
   const term = search.trim().toLowerCase()
   const visible = draft.filter(item => !term || item.name.toLowerCase().includes(term) || (item.location || '').toLowerCase().includes(term))
   const expiringSoon = visible.filter(item => isExpiringSoon(item)).sort((a, b) => (daysUntilExpiration(a) ?? 0) - (daysUntilExpiration(b) ?? 0))
-  const groups: { label: string; color?: string; items: PantryItem[] }[] = [
-    ...locationZones.map(zone => ({ label: zone, color: locationZoneColors[zone], items: visible.filter(item => locationZoneOf(item.location) === zone) })),
-    { label: 'Unassigned location', items: visible.filter(item => !locationZoneOf(item.location)) },
-  ].filter(group => group.items.length)
+  const needsLocation = visible.filter(item => !item.confirmed || !item.location)
+  const groups: { label: string; color?: string; items: PantryItem[] }[] = locationZones.map(zone => ({ label: zone, color: locationZoneColors[zone], items: visible.filter(item => item.confirmed && locationZoneOf(item.location) === zone) })).filter(group => group.items.length)
 
   const renderRow = (item: PantryItem) => <PantryRow key={item.id} item={item}
     onToggleConfirmed={() => updateItem(item.id, { confirmed: !item.confirmed })}
@@ -618,7 +616,7 @@ function Pantry({ pantry, sharedDraft, onConfirm, recipes, members, onDetail, on
         <div className="inventory-list">{expiringSoon.map(renderRow)}</div>
       </div>}
       <div className="notice secure" role="status"><b>{sharedDraft.status}</b>{sharedDraft.conflicts.length>0&&<><button className="button" onClick={()=>sharedDraft.resolve(true)}>Keep my edits</button><button className="button" onClick={()=>sharedDraft.resolve(false)}>Use shared edits</button></>}</div>
-      {draft.some(i=>!i.confirmed)&&<section className="card" style={{padding:'12px',margin:'12px 0'}}><h3>Waiting to be put away</h3><p className="muted">Select multiple items, choose a shelf, and mark them put away together.</p>{draft.filter(i=>!i.confirmed).map(i=><label key={i.id} style={{display:'flex',alignItems:'center',gap:8,margin:'6px 0'}}><input type="checkbox" checked={bulkIds.includes(i.id)} onChange={e=>setBulkIds(prev=>e.target.checked?[...prev,i.id]:prev.filter(id=>id!==i.id))}/>{i.name} · {i.amount} {i.unit}</label>)}<label>Move selected to<select value={bulkLocation} onChange={e=>setBulkLocation(e.target.value)}>{allowedLocations.map(loc=><option key={loc}>{loc}</option>)}</select></label><button className="button gold" disabled={!bulkIds.length} onClick={()=>{try{setDraft(prev=>bulkPutAway(prev,bulkIds,bulkLocation));setBulkIds([]);notify('Selected groceries moved and checked')}catch{notify('Some selected groceries changed; review and try again')}}}>Put away {bulkIds.length} selected</button></section>}
+      {needsLocation.length>0&&<section className="card" style={{padding:'12px',margin:'12px 0'}}><h3>Unassigned location list</h3><p className="muted">New groceries and existing items without a shelf. Select items and choose a shelf to put them away.</p>{needsLocation.map(i=><label key={i.id} style={{display:'flex',alignItems:'center',gap:8,margin:'6px 0'}}><input type="checkbox" checked={bulkIds.includes(i.id)} onChange={e=>setBulkIds(prev=>e.target.checked?[...prev,i.id]:prev.filter(id=>id!==i.id))}/>{i.name} · {i.amount} {i.unit}</label>)}<label>Move selected to<select value={bulkLocation} onChange={e=>setBulkLocation(e.target.value)}>{allowedLocations.map(loc=><option key={loc}>{loc}</option>)}</select></label><button className="button gold" disabled={!bulkIds.length} onClick={()=>{try{setDraft(prev=>bulkPutAway(prev,bulkIds,bulkLocation));setBulkIds([]);notify('Selected groceries moved and checked')}catch{notify('Some selected groceries changed; review and try again')}}}>Put away {bulkIds.length} selected</button><button className="button" aria-expanded={!!term||openGroups.has('Unassigned location list')} onClick={()=>toggleGroup('Unassigned location list')}>Edit items in this list</button>{(!!term||openGroups.has('Unassigned location list'))&&<div className="inventory-list">{needsLocation.map(renderRow)}</div>}</section>}
       <div className="quick-entry"><input value={entry} onChange={e => setEntry(e.target.value)} onKeyDown={e => e.key === 'Enter' && addText()} placeholder="Try: rice, 2 onions, 1½ cups broth" /><button onClick={addText}><Plus /></button></div>
       <label className="search-field pantry-search"><Search size={18} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search this pantry by name or location" /></label>
       {groups.map(group => { const isOpen = term ? true : openGroups.has(group.label); return <div className="pantry-group" key={group.label}>
@@ -721,7 +719,7 @@ function PantryRow({ item, onToggleConfirmed, onChangeName, onChangeAmount, onCh
       </div>
       <div className="pantry-item-bottom">
         <input className="qty" type="number" value={item.amount} min="0" step="0.125" onChange={e => onChangeAmount(Number(e.target.value))} />
-        <select value={item.unit} onChange={e => onChangeUnit(e.target.value)}><option>each</option><option>cup</option><option>tbsp</option><option>tsp</option><option>can</option><option>oz</option><option>lb</option><option>clove</option><option>package</option><option>bag</option></select>
+        <select value={item.unit} onChange={e => onChangeUnit(e.target.value)}>{Array.from(new Set(['each','cup','tbsp','tsp','can','oz','lb','clove','package','bag','packet','carton','bottle','jar','box','gallon',item.unit])).map(unit => <option key={unit} value={unit}>{unit}</option>)}</select>
         <button className="plain-icon" aria-label={`Details for ${item.name}`} onClick={onEdit}><NotebookPen size={16} /></button>
       </div>
     </div>
