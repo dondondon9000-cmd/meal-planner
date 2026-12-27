@@ -115,3 +115,17 @@ test('scoped put-away requires exact owner proof and atomically commits only the
  });
  const answer=await call({},'POST',body);expect(answer).toMatchObject({code:200,data:{verified:true,scope:'official scoped put-away',revision:18,householdRevision:47,items:[{id:'rice',location:'Pantry Shelf 1',expiresAt:'2027-01-01'}]}});
 });
+
+test('scoped direct intake proof and atomic official plus draft persistence',async()=>{
+ const body={op:'intake_save',revision:17,householdRevision:46,items:[{name:'Test Milk',amount:1,unit:'gallon',expiresAt:'2027-01-01',location:'Fridge Shelf 1'},{name:'Test Butter',amount:4,unit:'stick',expiresAt:'2027-01-01',location:null}]}
+ expect((await call({},'POST',body,'Bearer '+key,false)).code).toBe(403);expect(mocks.sql).not.toHaveBeenCalled();
+ mocks.sql.mockImplementation(async(parts:TemplateStringsArray,...values:unknown[])=>{
+  const q=parts.join(' ');if(q.startsWith('SELECT h.state'))return [fixture];
+  expect(q).toContain('UPDATE household_app_state');expect(q).toContain('UPDATE household_pantry_draft');expect(q).toContain('clock_timestamp()');
+  expect(values.slice(0,2)).toEqual([17,46]);const pantry=JSON.parse(String(values[3])),entries=JSON.parse(String(values[4]));
+  expect(pantry).toEqual([milk,removed,expect.objectContaining({name:'Test Milk',location:'Fridge Shelf 1',confirmed:true})]);
+  expect(entries).toMatchObject(fixture.entries);expect(Object.values(entries)).toContainEqual(expect.objectContaining({name:'Test Butter',confirmed:false}));
+  return [{state:{pantry},household_revision:'47',entries,draft_revision:'18'}];
+ });
+ expect(await call({},'POST',body)).toMatchObject({code:200,data:{verified:true,scope:'scoped grocery intake',revision:18,householdRevision:47,items:[{name:'Test Milk',location:'Fridge Shelf 1',expiresAt:'2027-01-01'},{name:'Test Butter',location:null,expiresAt:'2027-01-01'}]}})
+});

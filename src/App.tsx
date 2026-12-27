@@ -726,7 +726,7 @@ function PantryRow({ item, onToggleConfirmed, onChangeName, onChangeAmount, onCh
     {(item.fullness || item.expiresAt || item.note || item.location) && <div className="pantry-item-meta">
       {item.location && <span className="pantry-badge location-badge" style={color ? { borderColor: color, color } : undefined}>{item.location}</span>}
       {item.fullness && <span className="pantry-badge">{fullnessLabels[item.fullness]}</span>}
-      {item.expiresAt && <span className={`pantry-badge ${expired ? 'expired' : soon ? 'soon' : ''}`.trim()}>{(expired || soon) && <AlertTriangle size={12} />} {expired ? 'Expired' : soon ? (daysUntilExpiration(item) === 0 ? 'Exp today' : `Exp in ${daysUntilExpiration(item)}d`) : 'Exp'} {!soon && item.expiresAt}</span>}
+      {item.expiresAt && <span className={`pantry-badge ${expired ? 'expired' : soon ? 'soon' : ''}`.trim()}>{(expired || soon) && <AlertTriangle size={12} />} {expired ? 'Expired' : 'Exp'} {item.expiresAt}</span>}
       {item.note && <span className="pantry-badge">{item.note}</span>}
     </div>}
   </div>

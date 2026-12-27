@@ -133,3 +133,19 @@ export function scopedPutaway(pantry:PantryItem[],entries:DraftEntries,body:unkn
  const next=[...saved.values()];if(!isDraftEntries(remaining)||next.some(i=>!isDraftEntries({[i.id]:i})))throw Error('Invalid resulting pantry');
  return {pantry:next,remaining,items:b.ids.map(id=>publicItem(saved.get(id)!))};
 }
+
+
+// Atomically add each newly purchased item with its own mandatory date and
+// explicit destination. Unknown locations remain unchecked in the draft.
+export function scopedIntake(pantry:PantryItem[],entries:DraftEntries,body:unknown){
+ const b=body as {op?:string;revision?:number;householdRevision?:number;items?:Array<{name:unknown;amount:unknown;unit:unknown;expiresAt:unknown;location:unknown}>};
+ if(!b||b.op!=='intake_save'||Object.keys(b).some(k=>!['op','revision','householdRevision','items'].includes(k))||!Array.isArray(b.items)||!b.items.length||b.items.length>12)throw Error('Provide 1–12 exact grocery items');
+ const next=[...pantry],remaining={...entries},added:PantryItem[]=[];
+ for(const x of b.items){
+  if(!x||typeof x!=='object'||Object.keys(x).some(k=>!['name','amount','unit','expiresAt','location'].includes(k))||typeof x.name!=='string'||!x.name.trim()||x.name.length>120||typeof x.amount!=='number'||!Number.isFinite(x.amount)||x.amount<=0||x.amount>10000||typeof x.unit!=='string'||!x.unit.trim()||x.unit.length>60||typeof x.expiresAt!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(x.expiresAt)||isNaN(Date.parse(x.expiresAt))||new Date(x.expiresAt).toISOString().slice(0,10)!==x.expiresAt||(x.location!==null&&(typeof x.location!=='string'||!allowedLocations.includes(x.location))))throw Error('Each grocery requires a name, positive quantity, unit, calendar date and exact shelf or unassigned location');
+  const item:PantryItem={id:'tello-'+randomUUID(),name:x.name.trim(),amount:x.amount,unit:x.unit.trim(),expiresAt:x.expiresAt,confirmed:x.location!==null,...(typeof x.location==='string'?{location:x.location}:{})};
+  if(item.confirmed)next.push(item);else remaining[item.id]=item;added.push(item);
+ }
+ if(!isDraftEntries(remaining)||next.some(i=>!isDraftEntries({[i.id]:i})))throw Error('Invalid resulting pantry');
+ return {pantry:next,remaining,items:added.map(publicItem)};
+}

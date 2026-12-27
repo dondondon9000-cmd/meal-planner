@@ -19,3 +19,11 @@ test('pantry UI preserves scanned/manual intake on reload and supports bulk loca
  const pantry=JSON.parse(localStorage.getItem('hh-pantry')||'[]')
  expect(pantry.filter((x:any)=>/test (apples|carrots)/i.test(x.name)).map((x:any)=>x.location)).toEqual(['Fridge Shelf 3','Fridge Shelf 3'])
 })
+test('a grocery expiring soon displays its exact calendar date instead of a countdown',async()=>{
+ const parts=new Intl.DateTimeFormat('en-US',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date())
+ const today=parts.find(p=>p.type==='year')!.value+'-'+parts.find(p=>p.type==='month')!.value+'-'+parts.find(p=>p.type==='day')!.value
+ const date=new Date(Date.parse(today+'T00:00:00Z')+4*86400000).toISOString().slice(0,10)
+ localStorage.setItem('hh-pantry',JSON.stringify([{id:'date-test',name:'Exact date test milk',amount:1,unit:'gallon',confirmed:true,location:'Fridge Shelf 1',expiresAt:date}]))
+ render(<App/>);await waitFor(()=>expect(screen.getByText(/Demo hearth/)).toBeTruthy());fireEvent.click(screen.getByRole('button',{name:'Pantry'}))
+ expect(screen.getAllByText('Exp '+date).length).toBeGreaterThan(0);expect(screen.queryByText(/Exp in 4d/)).toBeNull()
+})
