@@ -88,6 +88,8 @@ function App() {
   const [room, setRoom] = useState<Room>('hearth')
   const currentRoomRef=useRef<Room>('hearth')
   const telloNavigationRef=useRef<Navigation|null>(null)
+  const [focusedGrocery,setFocusedGrocery]=useState<{requestId:number;itemId:string;revision:number}|null>(null)
+  const focusedGroceryAck=useRef(0)
   const manualNavigationEpoch=useRef(0)
   const [recipes, setRecipes] = useStoredState<Recipe[]>('hh-recipes', seedRecipes)
   const [members, setMembers] = useStoredState<Member[]>('hh-members', seedMembers)
@@ -313,6 +315,7 @@ function App() {
   const authenticated=()=>hasTelloGrant()&&remoteLoadedRef.current&&['online','saving'].includes(connectionRef.current)
   const nav = (next: Room, source:'manual'|'tello'='manual') => {
     const previous=currentRoomRef.current
+    setFocusedGrocery(null)
     currentRoomRef.current=next;setRoom(next);window.scrollTo({top:0,behavior:'smooth'})
     if(source==='manual'&&previous!==next){
       manualNavigationEpoch.current++
@@ -358,8 +361,12 @@ function App() {
       }
       if(!active)return
       const result=telloNavigationResult(request,telloNavigationRef.current,currentRoomRef.current,authenticated(),epoch===manualNavigationEpoch.current,synced)
-      if(result.ok&&(request.householdRevision!==undefined||request.draftRevision!==undefined))notify(synced?'Tello changes synced':'Tello saved the change. Your local edits are retained; waiting to sync.')
+      if(result.ok&&!request.focusItemId&&(request.householdRevision!==undefined||request.draftRevision!==undefined))notify(synced?'Tello changes synced':'Tello saved the change. Your local edits are retained; waiting to sync.')
       send(result)
+      if(request.focusItemId&&result.ok){
+        if(synced&&request.householdRevision!==undefined)setFocusedGrocery({requestId:request.id,itemId:request.focusItemId,revision:request.householdRevision})
+        else send({type:'tello-grocery-focus-result',id:request.id,focusItemId:request.focusItemId,ok:false})
+      }
     }
     window.addEventListener('message',listener)
     return()=>{active=false;window.removeEventListener('message',listener)}
@@ -367,6 +374,15 @@ function App() {
   useEffect(()=>{
     if(embedded)window.parent.postMessage({type:'tello-grocery-ready',authenticated:authenticated()},TELLO_ORIGIN)
   },[embedded,connection])
+  const focusedItem=focusedGrocery&&revisionRef.current>=focusedGrocery.revision?pantry.find(i=>i.id===focusedGrocery.itemId&&i.confirmed):undefined
+  useEffect(()=>{
+    if(!embedded||!focusedGrocery||focusedGroceryAck.current===focusedGrocery.requestId||telloNavigationRef.current?.id!==focusedGrocery.requestId||room!=='pantry'||!authenticated())return
+    const actual=document.querySelector('[data-tello-focused-grocery]')
+    const ok=Boolean(focusedItem&&actual?.getAttribute('data-tello-focused-grocery')===focusedItem.id)
+    focusedGroceryAck.current=focusedGrocery.requestId
+    if(ok)(actual as HTMLElement).focus()
+    window.parent.postMessage({type:'tello-grocery-focus-result',id:focusedGrocery.requestId,focusItemId:focusedGrocery.itemId,ok},TELLO_ORIGIN)
+  },[embedded,focusedGrocery,focusedItem,room,connection])
   // Private embedded mode does not show or persist a demo as real household data.
   if(embedded&&(!remoteLoadedRef.current||connection==='locked'||connection==='checking'||!hasTelloGrant())){
     return <div className="app"><main><h1>Hearth &amp; Harvest</h1><p>Connect your private household inside Donny Tello.</p><a href="/" target="_blank" rel="noopener noreferrer">Open grocery app directly</a></main><p role="status">{connection==='checking'?'Connecting through Donny Tello…':'Private connection unavailable. Reload Tello’s grocery workspace to retry.'}</p></div>
@@ -394,6 +410,7 @@ function App() {
 
         {room === 'hearth' && <Hearth slots={slots} recipes={recipes} members={members} onAdd={openAdd} onDetail={setDetail} onRemove={id => { setSlots(s => s.filter(x => x.id !== id)); notify('Meal removed') }} onLeftovers={(slot, servings) => { setAddTarget({ day: Math.min(6, slot.day + 1), kind: 'Lunch' }); setSelectedRecipe(slot.recipeId); setSelectedDiners(members.filter(m => m.kind === 'human').slice(0, servings).map(m => m.id)); notify(`${servings} leftover servings ready to place`) }} onMove={(slot, direction) => setSlots(current => current.map(s => s.id === slot.id ? { ...s, day: Math.max(0, Math.min(6, s.day + direction)) } : s))} onCooked={markCooked} onBuildWeek={() => { const next = buildWeekDraft(recipes, members, preferences, slots); const added = next.length - slots.length; setSlots(next); notify(added ? `${added} open dinners filled` : 'Every dinner already has a plan') }} onShopping={() => nav('shopping')} groceryCount={groceries.filter(i => !i.checked).length} />}
         {room === 'recipes' && <Recipes recipes={recipes} setRecipes={setRecipes} members={members} preferences={preferences} pantry={pantry} onDetail={setDetail} onAdd={(recipe) => { setSelectedRecipe(recipe.id); setAddTarget({ day: 0, kind: 'Dinner' }) }} notify={notify} />}
+        {room==='pantry'&&focusedGrocery&&focusedItem&&<section className="modal-backdrop"><section className="dialog small" role="dialog" aria-label="Saved grocery item" tabIndex={-1} data-tello-focused-grocery={focusedItem.id}><button className="close" onClick={()=>setFocusedGrocery(null)} aria-label="Close item"><X /></button><p className="eyebrow">SAVED PANTRY ITEM</p><h2>{focusedItem.name}</h2><p>{formatAmount(focusedItem.amount)} {focusedItem.unit}</p><p>{focusedItem.location||'Unassigned'}</p><p>{focusedItem.expiresAt?'Expiration '+focusedItem.expiresAt:'No recorded expiration date'}</p><button className="button full" onClick={()=>setFocusedGrocery(null)}>Back to pantry</button></section></section>}
         {room === 'pantry' && <Pantry pantry={pantry} sharedDraft={sharedDraft} onConfirm={async () => { if(connection==='checking'||connection==='locked')throw Error('Wait for household connection before confirming. Your edits are saved.'); const result=await sharedDraft.confirm(revisionRef.current); if(result.local) setPantry(result.pantry); else {applyRemoteState(result);setConnection('online')} }} recipes={recipes} members={members} onDetail={setDetail} onAdd={recipe => { setSelectedRecipe(recipe.id); setAddTarget({ day: 0, kind: 'Dinner' }) }} onAddMissing={(recipe, missing) => { const names = new Set(manualItems.map(item => item.name.toLowerCase())); const additions = missing.filter(item => !names.has(item.name.toLowerCase())).map(item => ({ ...item, id: crypto.randomUUID(), checked: false, source: 'manual' as const })); setManualItems(current => [...current, ...additions]); notify(`${additions.length} missing ${additions.length === 1 ? 'item' : 'items'} added to the list`) }} notify={notify}
           onExpired={items => items.forEach(item => logHistory('pantry_expired', { name: item.name, category: categoryFor(item.name), location: item.location || null, zone: locationZoneOf(item.location) || null, amount: item.amount, unit: item.unit }))}
           onUsed={items => items.forEach(item => logHistory('pantry_used', { name: item.name, category: categoryFor(item.name), location: item.location || null, zone: locationZoneOf(item.location) || null, amount: item.amount, unit: item.unit }))} />}

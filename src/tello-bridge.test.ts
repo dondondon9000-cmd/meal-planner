@@ -27,3 +27,8 @@ test('stale, duplicate and manually superseded commands receive false correlated
  expect(telloNavigationResult(b,b,'insights',true,true,false)).toMatchObject({ok:true,synced:false})
  expect(telloNavigationResult(b,b,'insights',true,true,true)).toMatchObject({ok:true,synced:true})
 })
+test('exact saved item focus requires authenticated pantry navigation with a verified revision',()=>{
+ const parent={} as Window;const good={type:'tello-grocery-navigate',id:70,room:'pantry',householdRevision:100,focusItemId:'tello-onion-abc'}
+ expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data:good},parent)).toEqual(good)
+ for(const data of [{...good,room:'recipes'},{...good,householdRevision:undefined},{...good,focusItemId:'<html>'},{...good,focusItemId:'x'.repeat(121)}])expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data},parent)).toBeNull()
+})
