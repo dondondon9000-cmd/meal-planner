@@ -97,3 +97,16 @@ test('scoped save writes only selected item location and expiry, retains unrelat
  const b=scopedPutaway([old],draft,{op:'putaway_save',ids:['new'],location:'Pantry Shelf 1'});expect(b.pantry).toEqual([old,{...next,confirmed:true,location:'Pantry Shelf 1'}]);expect(b.remaining).toEqual({old:draft.old,another:other});
  expect(()=>scopedPutaway(b.pantry,b.remaining,{op:'putaway_save',ids:['new'],location:'Pantry Shelf 1'})).toThrow();
 });
+
+import {scopedIntake} from './tello-pantry'
+test('new batch intake saves exact shelf items directly, leaves unknown location unchecked, and preserves unrelated edits',()=>{
+ const old={id:'old',name:'Existing milk',amount:1,unit:'gallon',confirmed:true,location:'Fridge Shelf 5'}
+ const draft={old:{...old,amount:2}}
+ const items=[{name:'Great Value milk',amount:1,unit:'gallon',location:'Fridge Shelf 1',expiresAt:'2026-12-30'},{name:'Great Value butter',amount:4,unit:'stick',location:null,expiresAt:'2026-12-31'}]
+ const answer=scopedIntake([old],draft,{op:'intake_save',items})
+ expect(answer.pantry).toEqual([old, expect.objectContaining({...items[0],confirmed:true})])
+ expect(answer.items).toEqual([expect.objectContaining({...items[0],confirmed:true}),expect.objectContaining({...items[1],confirmed:false})])
+ expect(answer.remaining.old).toEqual(draft.old)
+ expect(Object.values(answer.remaining)).toContainEqual(expect.objectContaining({name:'Great Value butter',confirmed:false,expiresAt:'2026-12-31'}))
+ for(const bad of [{...items[0],expiresAt:'in four days'},{...items[0],location:'fridge'},{...items[0],amount:0},{...items[0],expiresAt:'2026-02-30'}])expect(()=>scopedIntake([old],draft,{op:'intake_save',items:[bad]})).toThrow()
+})
