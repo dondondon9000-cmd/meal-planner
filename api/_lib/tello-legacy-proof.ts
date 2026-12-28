@@ -1,5 +1,5 @@
 import {createHash,createHmac,timingSafeEqual} from 'node:crypto'
-const ops=['bulk_putaway','putaway_save','intake_save','set_expiry','add_pending','remove_item','confirm_snapshot','save_recipe']
+const ops=['bulk_putaway','putaway_save','intake_save','quantity_save','set_expiry','add_pending','remove_item','confirm_snapshot','save_recipe']
 export const validRevision=(v:unknown):v is number=>typeof v==='number'&&Number.isSafeInteger(v)&&v>=1
 export function canonical(x:unknown):string {
  if(Array.isArray(x))return '['+x.map(canonical).join(',')+']'

@@ -129,3 +129,37 @@ test('scoped direct intake proof and atomic official plus draft persistence',asy
  });
  expect(await call({},'POST',body)).toMatchObject({code:200,data:{verified:true,scope:'scoped grocery intake',revision:18,householdRevision:47,items:[{name:'Test Milk',location:'Fridge Shelf 1',expiresAt:'2027-01-01'},{name:'Test Butter',location:null,expiresAt:'2027-01-01'}]}})
 });
+
+test('quantity correction writes only exact saved record and preserves date, shelf, unit, and other drafts',async()=>{
+ const original={...milk,expiresAt:'2027-01-31',note:'preserve',fullness:'half'}
+ const clean={pantry:[original,removed],entries:{apples:null,rice,beans:checked},household_revision:'46',draft_revision:'17'}
+ const body={op:'quantity_save',id:'milk',beforeAmount:1,amount:3,unit:'gal',revision:17,householdRevision:46}
+ expect((await call({},'POST',body,'Bearer '+key,false)).code).toBe(403)
+ expect(mocks.sql).not.toHaveBeenCalled()
+ mocks.sql.mockImplementation(async(parts:TemplateStringsArray,...values:unknown[])=>{
+  const q=parts.join(' ');if(q.startsWith('SELECT h.state'))return [clean]
+  expect(q).toContain('UPDATE household_app_state');expect(q).toContain('UPDATE household_pantry_draft');expect(q).toContain('clock_timestamp()')
+  expect(values.slice(0,2)).toEqual([17,46])
+  const pantry=JSON.parse(String(values[3])),entries=JSON.parse(String(values[4]))
+  expect(pantry).toEqual([{...original,amount:3},removed]);expect(entries).toEqual(clean.entries)
+  return [{state:{pantry},household_revision:'47',entries,draft_revision:'18'}]
+ })
+ expect(await call({},'POST',body)).toMatchObject({code:200,data:{verified:true,scope:'scoped quantity correction',revision:18,householdRevision:47,items:[{id:'milk',amount:3,unit:'gal',location:'Fridge Shelf 1',expiresAt:'2027-01-31'}]}})
+})
+test('quantity correction refuses conflicts, checked unsaved items, stale quantities and changed units before updating',async()=>{
+ const body={op:'quantity_save',id:'milk',beforeAmount:2,amount:3,unit:'gal',revision:17,householdRevision:46}
+ for(const change of [{},{id:'beans',beforeAmount:5,unit:'can'},{id:'rice',beforeAmount:3,unit:'lb'},{id:'rice',beforeAmount:4,unit:'kg'},{id:'rice',beforeAmount:4,unit:'lb',amount:0},{id:'rice',beforeAmount:4,unit:'lb',location:'Pantry Shelf 1'}]){
+  expect((await call({},'POST',{...body,...change})).code).toBe(400)
+ }
+ expect(mocks.sql.mock.calls.every(([p])=>(p as string[]).join(' ').startsWith('SELECT h.state'))).toBe(true)
+})
+test('unassigned quantity correction changes draft only and retains other records',async()=>{
+ const body={op:'quantity_save',id:'rice',beforeAmount:4,amount:3,unit:'lb',revision:17,householdRevision:46}
+ mocks.sql.mockImplementation(async(parts:TemplateStringsArray,...values:unknown[])=>{
+  const q=parts.join(' ');if(q.startsWith('SELECT h.state'))return [fixture]
+  const pantry=JSON.parse(String(values[3])),entries=JSON.parse(String(values[4]))
+  expect(pantry).toEqual(fixture.pantry);expect(entries).toEqual({...fixture.entries,rice:{...rice,amount:3}})
+  return [{state:{pantry},household_revision:'47',entries,draft_revision:'18'}]
+ })
+ expect(await call({},'POST',body)).toMatchObject({code:200,data:{verified:true,scope:'scoped quantity correction',items:[{id:'rice',amount:3,confirmed:false,location:null}]}})
+})

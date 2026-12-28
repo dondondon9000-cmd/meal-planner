@@ -149,3 +149,19 @@ export function scopedIntake(pantry:PantryItem[],entries:DraftEntries,body:unkno
  if(!isDraftEntries(remaining)||next.some(i=>!isDraftEntries({[i.id]:i})))throw Error('Invalid resulting pantry');
  return {pantry:next,remaining,items:added.map(publicItem)};
 }
+
+// Only a confirmed quantity correction of one current exact item can use
+// this operation. Never commit other checked or edited rows as a side effect.
+export function scopedQuantity(pantry:PantryItem[],entries:DraftEntries,body:unknown){
+ const b=body as {op?:string;id?:string;beforeAmount?:number;amount?:number;unit?:string;revision?:number;householdRevision?:number}
+ if(!b||b.op!=='quantity_save'||Object.keys(b).some(k=>!['op','id','beforeAmount','amount','unit','revision','householdRevision'].includes(k))||typeof b.id!=='string'||!b.id.length||b.id.length>120||typeof b.beforeAmount!=='number'||!Number.isFinite(b.beforeAmount)||b.beforeAmount<0||typeof b.amount!=='number'||!Number.isFinite(b.amount)||b.amount<=0||b.amount>10000||b.amount===b.beforeAmount||typeof b.unit!=='string'||!b.unit.trim()||b.unit.length>60)throw Error('Provide one exact item with its current and new quantity and unchanged unit')
+ const item=applyDraft(pantry,entries).find(i=>i.id===b.id),old=pantry.find(i=>i.id===b.id)
+ if(!item||item.amount!==b.beforeAmount||item.unit!==b.unit)throw Error('The exact item or its quantity changed; refresh and confirm again')
+ if(old&&!same(old,item))throw Error('This item has conflicting manual edits; review them before correcting quantity')
+ if(!old&&item.confirmed)throw Error('This checked item is not officially saved; review it before correcting quantity')
+ const updated={...item,amount:b.amount},remaining={...entries}
+ const next=old?pantry.map(i=>i.id===b.id?updated:i):pantry
+ if(old)delete remaining[b.id];else remaining[b.id]=updated
+ if(!isDraftEntries(remaining)||!isDraftEntries({[updated.id]:updated}))throw Error('Invalid resulting quantity')
+ return {pantry:next,remaining,items:[publicItem(updated)]}
+}
