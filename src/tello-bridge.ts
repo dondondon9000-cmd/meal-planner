@@ -2,13 +2,14 @@ import type {Room} from './model'
 export const TELLO_ORIGIN='https://donny-tello-particle-interface.coolravioli16.chatgpt.site'
 export const embeddedTello=()=>window.parent!==window && new URLSearchParams(window.location.search).get('tello')==='1'
 export const telloRooms:Room[]=['hearth','pantry','recipes','shopping','household','insights']
-export type Navigation={type:'tello-grocery-navigate';id:number;room:Room;draftRevision?:number;householdRevision?:number;focusItemId?:string}
+export type Navigation={type:'tello-grocery-navigate';id:number;room:Room;draftRevision?:number;householdRevision?:number;focusItemId?:string;focusSection?:'needs_location'}
 export function readTelloNavigation(event:Pick<MessageEvent,'origin'|'source'|'data'>,parent:Window):Navigation|null{
  if(event.origin!==TELLO_ORIGIN||event.source!==parent)return null
  const x=event.data;if(!x||x.type!=='tello-grocery-navigate'||!Number.isSafeInteger(x.id)||x.id<1||!telloRooms.includes(x.room))return null
  for(const k of ['draftRevision','householdRevision'])if(x[k]!==undefined&&(!Number.isSafeInteger(x[k])||x[k]<1))return null
  if(x.focusItemId!==undefined&&(x.room!=='pantry'||typeof x.focusItemId!=='string'||!(/^[a-zA-Z0-9_-]{1,120}$/).test(x.focusItemId)||!Number.isSafeInteger(x.householdRevision)))return null
- if(Object.keys(x).some(k=>!['type','id','room','draftRevision','householdRevision','focusItemId'].includes(k)))return null
+ if(x.focusSection!==undefined&&(x.focusSection!=='needs_location'||x.room!=='pantry'||x.focusItemId!==undefined||x.draftRevision!==undefined||x.householdRevision!==undefined))return null
+ if(Object.keys(x).some(k=>!['type','id','room','draftRevision','householdRevision','focusItemId','focusSection'].includes(k)))return null
  return x
 }
 

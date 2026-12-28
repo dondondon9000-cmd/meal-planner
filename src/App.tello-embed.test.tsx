@@ -4,9 +4,10 @@ import {cleanup,render,screen,waitFor,act,fireEvent} from '@testing-library/reac
 vi.mock('./tello-bridge',async original=>({...await original<typeof import('./tello-bridge')>(),embeddedTello:()=>true}))
 import App from './App'
 import {TELLO_ORIGIN} from './tello-bridge'
+const initialScrollIntoView=Object.getOwnPropertyDescriptor(window.HTMLElement.prototype,'scrollIntoView')
 const plain={recipes:[],members:[],slots:[],pantry:[],manualItems:[],groceryChecks:{},storeOverrides:{},preferences:{}}
 beforeEach(()=>{localStorage.clear();window.scrollTo=vi.fn();window.matchMedia=vi.fn().mockReturnValue({matches:false,addEventListener:vi.fn(),removeEventListener:vi.fn()})})
-afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals()})
+afterEach(()=>{cleanup();vi.restoreAllMocks();vi.unstubAllGlobals();if(initialScrollIntoView)Object.defineProperty(window.HTMLElement.prototype,'scrollIntoView',initialScrollIntoView);else Reflect.deleteProperty(window.HTMLElement.prototype,'scrollIntoView')})
 function grant(post:{mock:{calls:unknown[][]}},valid=true){
  const request=post.mock.calls.map(([msg])=>msg as {type?:string;nonce?:string}).find(msg=>msg?.type==='tello-grocery-auth-request')
  expect(request?.nonce).toBeTruthy()
@@ -92,3 +93,28 @@ test('exact item navigation displays the authenticated saved record and acknowle
  expect(screen.queryByRole('dialog',{name:'Saved grocery item'})).toBeNull()
  expect(fetcher.mock.calls.every(([,init])=>!init?.method||init.method==='GET')).toBe(true)
 },15000)
+
+test('waiting-list navigation focuses the list even when empty, and replies only with actual section focus',async()=>{
+ const scroll=vi.fn();window.HTMLElement.prototype.scrollIntoView=scroll
+ const post=vi.spyOn(window,'postMessage').mockImplementation(()=>{});const fetcher=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{
+  expect(init?.method||'GET').toBe('GET')
+  if(String(input)==='/api/state')return Response.json({state:plain,revision:100})
+  if(String(input)==='/api/pantry/draft')return Response.json({entries:{},revision:20})
+  throw Error('unexpected request')
+ });vi.stubGlobal('fetch',fetcher);render(<App/>);grant(post)
+ await waitFor(()=>expect(screen.getByText(/Shared hearth · synced/)).toBeTruthy());await waitFor(()=>expect(fetcher.mock.calls.some(c=>String(c[0])==='/api/pantry/draft')).toBe(true))
+ act(()=>window.dispatchEvent(new MessageEvent('message',{origin:TELLO_ORIGIN,source:window,data:{type:'tello-grocery-navigate',id:80,room:'pantry',focusSection:'needs_location'}})))
+ const section=await screen.findByRole('region',{name:'Unassigned location list'});expect(section.textContent).toContain('No groceries need a location.');expect(document.activeElement).toBe(section);expect(scroll).toHaveBeenCalled()
+ await waitFor(()=>expect(post.mock.calls.some(([m])=>m.type==='tello-grocery-result'&&m.id===80&&m.focusSection==='needs_location'&&m.sectionFocused===true&&m.ok===true)).toBe(true));expect(fetcher.mock.calls.every(([,init])=>!init?.method||init.method==='GET')).toBe(true)
+})
+
+test('waiting-list section cannot acknowledge an empty placeholder before the authenticated draft arrives',async()=>{
+ window.HTMLElement.prototype.scrollIntoView=vi.fn();let resolveDraft:(r:Response)=>void=()=>{};
+ const pending=new Promise<Response>(r=>{resolveDraft=r});const post=vi.spyOn(window,'postMessage').mockImplementation(()=>{});
+ const fetcher=vi.fn(async(input:RequestInfo|URL,init?:RequestInit)=>{expect(init?.method||'GET').toBe('GET');if(String(input)==='/api/state')return Response.json({state:plain,revision:100});if(String(input)==='/api/pantry/draft')return pending;throw Error('unexpected request')});vi.stubGlobal('fetch',fetcher);render(<App/>);grant(post);
+ await waitFor(()=>expect(screen.getByText(/Shared hearth · synced/)).toBeTruthy());await waitFor(()=>expect(fetcher.mock.calls.some(c=>String(c[0])==='/api/pantry/draft')).toBe(true));
+ act(()=>window.dispatchEvent(new MessageEvent('message',{origin:TELLO_ORIGIN,source:window,data:{type:'tello-grocery-navigate',id:81,room:'pantry',focusSection:'needs_location'}})));
+ await screen.findByRole('region',{name:'Unassigned location list'});expect(post.mock.calls.some(([m])=>m.type==='tello-grocery-result'&&m.id===81&&m.ok===true)).toBe(false);
+ await act(async()=>resolveDraft(Response.json({entries:{fixture:{id:'fixture',name:'Synthetic pears',amount:2,unit:'bag',confirmed:false}},revision:21})));
+ await waitFor(()=>expect(post.mock.calls.some(([m])=>m.type==='tello-grocery-result'&&m.id===81&&m.sectionFocused===true&&m.ok===true)).toBe(true));expect(screen.getByRole('region',{name:'Unassigned location list'}).textContent).toContain('Synthetic pears');
+});

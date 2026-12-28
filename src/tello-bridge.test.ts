@@ -32,3 +32,9 @@ test('exact saved item focus requires authenticated pantry navigation with a ver
  expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data:good},parent)).toEqual(good)
  for(const data of [{...good,room:'recipes'},{...good,householdRevision:undefined},{...good,focusItemId:'<html>'},{...good,focusItemId:'x'.repeat(121)}])expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data},parent)).toBeNull()
 })
+
+test('waiting-list section navigation is read-only and cannot combine focus or mutation metadata',()=>{
+ const parent={} as Window, good={type:'tello-grocery-navigate',id:71,room:'pantry',focusSection:'needs_location'}
+ expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data:good},parent)).toEqual(good)
+ for(const data of [{...good,room:'recipes'},{...good,focusSection:'arbitrary'},{...good,focusItemId:'onion',householdRevision:100},{...good,draftRevision:1},{...good,action:'delete'}])expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data},parent)).toBeNull()
+})

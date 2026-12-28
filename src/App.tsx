@@ -90,6 +90,8 @@ function App() {
   const telloNavigationRef=useRef<Navigation|null>(null)
   const [focusedGrocery,setFocusedGrocery]=useState<{requestId:number;itemId:string;revision:number}|null>(null)
   const focusedGroceryAck=useRef(0)
+  const [focusedSection,setFocusedSection]=useState<{request:Navigation;epoch:number}|null>(null)
+  const focusedSectionAck=useRef(0)
   const manualNavigationEpoch=useRef(0)
   const [recipes, setRecipes] = useStoredState<Recipe[]>('hh-recipes', seedRecipes)
   const [members, setMembers] = useStoredState<Member[]>('hh-members', seedMembers)
@@ -313,10 +315,10 @@ function App() {
   }
 
   const authenticated=()=>hasTelloGrant()&&remoteLoadedRef.current&&['online','saving'].includes(connectionRef.current)
-  const nav = (next: Room, source:'manual'|'tello'='manual') => {
+  const nav = (next: Room, source:'manual'|'tello'='manual', scrollTop=true) => {
     const previous=currentRoomRef.current
-    setFocusedGrocery(null)
-    currentRoomRef.current=next;setRoom(next);window.scrollTo({top:0,behavior:'smooth'})
+    setFocusedGrocery(null);setFocusedSection(null)
+    currentRoomRef.current=next;setRoom(next);if(scrollTop)window.scrollTo({top:0,behavior:'smooth'})
     if(source==='manual'&&previous!==next){
       manualNavigationEpoch.current++
       if(embedded){
@@ -343,7 +345,8 @@ function App() {
       }
       telloNavigationRef.current=request
       const epoch=manualNavigationEpoch.current
-      nav(request.room,'tello')
+      nav(request.room,'tello',!request.focusSection)
+      if(request.focusSection==='needs_location'){setFocusedSection({request,epoch});return}
       let synced=true
       if(request.householdRevision!==undefined){
         if(savingRef.current||dirtyRef.current)synced=false
@@ -383,6 +386,19 @@ function App() {
     if(ok)(actual as HTMLElement).focus()
     window.parent.postMessage({type:'tello-grocery-focus-result',id:focusedGrocery.requestId,focusItemId:focusedGrocery.itemId,ok},TELLO_ORIGIN)
   },[embedded,focusedGrocery,focusedItem,room,connection])
+  // Focus the actual rendered waiting-list section, not just the pantry
+  // room. Only its correlated, current authenticated receipt can confirm it.
+  useEffect(()=>{
+    if(!embedded||!focusedSection||focusedSectionAck.current===focusedSection.request.id)return
+    const {request,epoch}=focusedSection
+    const current=telloNavigationResult(request,telloNavigationRef.current,currentRoomRef.current,authenticated(),epoch===manualNavigationEpoch.current,true)
+    if(!current.ok||room!=='pantry'||sharedDraft.status!=='Saved · synced across devices')return
+    const element=document.querySelector<HTMLElement>('[data-tello-section="needs_location"]')
+    let sectionFocused=false
+    if(element?.isConnected){try{element.scrollIntoView({block:'start',behavior:'auto'});element.focus({preventScroll:true});sectionFocused=document.activeElement===element}catch{/* No focus receipt on a failed scroll. */}}
+    focusedSectionAck.current=request.id
+    window.parent.postMessage({...current,ok:sectionFocused,synced:sectionFocused,focusSection:'needs_location',sectionFocused},TELLO_ORIGIN)
+  },[embedded,focusedSection,room,connection,sharedDraft.status])
   // Private embedded mode does not show or persist a demo as real household data.
   if(embedded&&(!remoteLoadedRef.current||connection==='locked'||connection==='checking'||!hasTelloGrant())){
     return <div className="app"><main><h1>Hearth &amp; Harvest</h1><p>Connect your private household inside Donny Tello.</p><a href="/" target="_blank" rel="noopener noreferrer">Open grocery app directly</a></main><p role="status">{connection==='checking'?'Connecting through Donny Tello…':'Private connection unavailable. Reload Tello’s grocery workspace to retry.'}</p></div>
@@ -411,7 +427,7 @@ function App() {
         {room === 'hearth' && <Hearth slots={slots} recipes={recipes} members={members} onAdd={openAdd} onDetail={setDetail} onRemove={id => { setSlots(s => s.filter(x => x.id !== id)); notify('Meal removed') }} onLeftovers={(slot, servings) => { setAddTarget({ day: Math.min(6, slot.day + 1), kind: 'Lunch' }); setSelectedRecipe(slot.recipeId); setSelectedDiners(members.filter(m => m.kind === 'human').slice(0, servings).map(m => m.id)); notify(`${servings} leftover servings ready to place`) }} onMove={(slot, direction) => setSlots(current => current.map(s => s.id === slot.id ? { ...s, day: Math.max(0, Math.min(6, s.day + direction)) } : s))} onCooked={markCooked} onBuildWeek={() => { const next = buildWeekDraft(recipes, members, preferences, slots); const added = next.length - slots.length; setSlots(next); notify(added ? `${added} open dinners filled` : 'Every dinner already has a plan') }} onShopping={() => nav('shopping')} groceryCount={groceries.filter(i => !i.checked).length} />}
         {room === 'recipes' && <Recipes recipes={recipes} setRecipes={setRecipes} members={members} preferences={preferences} pantry={pantry} onDetail={setDetail} onAdd={(recipe) => { setSelectedRecipe(recipe.id); setAddTarget({ day: 0, kind: 'Dinner' }) }} notify={notify} />}
         {room==='pantry'&&focusedGrocery&&focusedItem&&<section className="modal-backdrop"><section className="dialog small" role="dialog" aria-label="Saved grocery item" tabIndex={-1} data-tello-focused-grocery={focusedItem.id}><button className="close" onClick={()=>setFocusedGrocery(null)} aria-label="Close item"><X /></button><p className="eyebrow">SAVED PANTRY ITEM</p><h2>{focusedItem.name}</h2><p>{formatAmount(focusedItem.amount)} {focusedItem.unit}</p><p>{focusedItem.location||'Unassigned'}</p><p>{focusedItem.expiresAt?'Expiration '+focusedItem.expiresAt:'No recorded expiration date'}</p><button className="button full" onClick={()=>setFocusedGrocery(null)}>Back to pantry</button></section></section>}
-        {room === 'pantry' && <Pantry pantry={pantry} sharedDraft={sharedDraft} onConfirm={async () => { if(connection==='checking'||connection==='locked')throw Error('Wait for household connection before confirming. Your edits are saved.'); const result=await sharedDraft.confirm(revisionRef.current); if(result.local) setPantry(result.pantry); else {applyRemoteState(result);setConnection('online')} }} recipes={recipes} members={members} onDetail={setDetail} onAdd={recipe => { setSelectedRecipe(recipe.id); setAddTarget({ day: 0, kind: 'Dinner' }) }} onAddMissing={(recipe, missing) => { const names = new Set(manualItems.map(item => item.name.toLowerCase())); const additions = missing.filter(item => !names.has(item.name.toLowerCase())).map(item => ({ ...item, id: crypto.randomUUID(), checked: false, source: 'manual' as const })); setManualItems(current => [...current, ...additions]); notify(`${additions.length} missing ${additions.length === 1 ? 'item' : 'items'} added to the list`) }} notify={notify}
+        {room === 'pantry' && <Pantry pantry={pantry} sharedDraft={sharedDraft} waitingListFocus={focusedSection?.request.id} onConfirm={async () => { if(connection==='checking'||connection==='locked')throw Error('Wait for household connection before confirming. Your edits are saved.'); const result=await sharedDraft.confirm(revisionRef.current); if(result.local) setPantry(result.pantry); else {applyRemoteState(result);setConnection('online')} }} recipes={recipes} members={members} onDetail={setDetail} onAdd={recipe => { setSelectedRecipe(recipe.id); setAddTarget({ day: 0, kind: 'Dinner' }) }} onAddMissing={(recipe, missing) => { const names = new Set(manualItems.map(item => item.name.toLowerCase())); const additions = missing.filter(item => !names.has(item.name.toLowerCase())).map(item => ({ ...item, id: crypto.randomUUID(), checked: false, source: 'manual' as const })); setManualItems(current => [...current, ...additions]); notify(`${additions.length} missing ${additions.length === 1 ? 'item' : 'items'} added to the list`) }} notify={notify}
           onExpired={items => items.forEach(item => logHistory('pantry_expired', { name: item.name, category: categoryFor(item.name), location: item.location || null, zone: locationZoneOf(item.location) || null, amount: item.amount, unit: item.unit }))}
           onUsed={items => items.forEach(item => logHistory('pantry_used', { name: item.name, category: categoryFor(item.name), location: item.location || null, zone: locationZoneOf(item.location) || null, amount: item.amount, unit: item.unit }))} />}
         {room === 'shopping' && <Shopping items={groceries} planCount={plannedGroceries.length} setChecks={setGroceryChecks} manualItems={manualItems} setManualItems={setManualItems} setStoreOverrides={setStoreOverrides} notify={notify}
@@ -527,7 +543,7 @@ function Recipes({ recipes, setRecipes, members, preferences, pantry, onDetail, 
   </>
 }
 
-function Pantry({ pantry, sharedDraft, onConfirm, recipes, members, onDetail, onAdd, onAddMissing, notify, onExpired, onUsed }: { pantry: PantryItem[]; sharedDraft: ReturnType<typeof usePantryDraft>; onConfirm: () => Promise<void>; recipes: Recipe[]; members: Member[]; onDetail: (recipe: Recipe) => void; onAdd: (recipe: Recipe) => void; onAddMissing: (recipe: Recipe, missing: Recipe['ingredients']) => void; notify: (s: string) => void; onExpired: (items: PantryItem[]) => void; onUsed: (items: PantryItem[]) => void }) {
+function Pantry({ pantry, sharedDraft, waitingListFocus, onConfirm, recipes, members, onDetail, onAdd, onAddMissing, notify, onExpired, onUsed }: { pantry: PantryItem[]; sharedDraft: ReturnType<typeof usePantryDraft>; waitingListFocus?:number; onConfirm: () => Promise<void>; recipes: Recipe[]; members: Member[]; onDetail: (recipe: Recipe) => void; onAdd: (recipe: Recipe) => void; onAddMissing: (recipe: Recipe, missing: Recipe['ingredients']) => void; notify: (s: string) => void; onExpired: (items: PantryItem[]) => void; onUsed: (items: PantryItem[]) => void }) {
   const {draft,setDraft}=sharedDraft
   const [bulkIds,setBulkIds]=useState<string[]>([])
   const [bulkLocation,setBulkLocation]=useState('Fridge Shelf 1')
@@ -535,6 +551,7 @@ function Pantry({ pantry, sharedDraft, onConfirm, recipes, members, onDetail, on
   const expiredLoggedRef = useRef<Set<string>>(new Set())
   const [entry, setEntry] = useState('')
   const [search, setSearch] = useState('')
+  useEffect(()=>{if(waitingListFocus!==undefined)setSearch('')},[waitingListFocus])
   const [scanning, setScanning] = useState(false)
   const [scanningBarcode, setScanningBarcode] = useState(false)
   const [scanningReceipt, setScanningReceipt] = useState(false)
@@ -633,7 +650,7 @@ function Pantry({ pantry, sharedDraft, onConfirm, recipes, members, onDetail, on
         <div className="inventory-list">{expiringSoon.map(renderRow)}</div>
       </div>}
       <div className="notice secure" role="status"><b>{sharedDraft.status}</b>{sharedDraft.conflicts.length>0&&<><button className="button" onClick={()=>sharedDraft.resolve(true)}>Keep my edits</button><button className="button" onClick={()=>sharedDraft.resolve(false)}>Use shared edits</button></>}</div>
-      {needsLocation.length>0&&<section className="card" style={{padding:'12px',margin:'12px 0'}}><h3>Unassigned location list</h3><p className="muted">New groceries and existing items without a shelf. Select items and choose a shelf to put them away.</p>{needsLocation.map(i=><label key={i.id} style={{display:'flex',alignItems:'center',gap:8,margin:'6px 0'}}><input type="checkbox" checked={bulkIds.includes(i.id)} onChange={e=>setBulkIds(prev=>e.target.checked?[...prev,i.id]:prev.filter(id=>id!==i.id))}/>{i.name} · {i.amount} {i.unit}</label>)}<label>Move selected to<select value={bulkLocation} onChange={e=>setBulkLocation(e.target.value)}>{allowedLocations.map(loc=><option key={loc}>{loc}</option>)}</select></label><button className="button gold" disabled={!bulkIds.length} onClick={()=>{try{setDraft(prev=>bulkPutAway(prev,bulkIds,bulkLocation));setBulkIds([]);notify('Selected groceries moved and checked')}catch{notify('Some selected groceries changed; review and try again')}}}>Put away {bulkIds.length} selected</button><button className="button" aria-expanded={!!term||openGroups.has('Unassigned location list')} onClick={()=>toggleGroup('Unassigned location list')}>Edit items in this list</button>{(!!term||openGroups.has('Unassigned location list'))&&<div className="inventory-list">{needsLocation.map(renderRow)}</div>}</section>}
+      <section className="card" tabIndex={-1} data-tello-section="needs_location" aria-label="Unassigned location list" style={{padding:'12px',margin:'12px 0',scrollMarginTop:16}}><h3>Unassigned location list</h3><p className="muted">New groceries and existing items without a shelf. Select items and choose a shelf to put them away.</p>{needsLocation.length===0?<p className="muted">{term?'No matching groceries need a location.':'No groceries need a location.'}</p>:<>{needsLocation.map(i=><label key={i.id} style={{display:'flex',alignItems:'center',gap:8,margin:'6px 0'}}><input type="checkbox" checked={bulkIds.includes(i.id)} onChange={e=>setBulkIds(prev=>e.target.checked?[...prev,i.id]:prev.filter(id=>id!==i.id))}/>{i.name} · {i.amount} {i.unit}</label>)}<label>Move selected to<select value={bulkLocation} onChange={e=>setBulkLocation(e.target.value)}>{allowedLocations.map(loc=><option key={loc}>{loc}</option>)}</select></label><button className="button gold" disabled={!bulkIds.length} onClick={()=>{try{setDraft(prev=>bulkPutAway(prev,bulkIds,bulkLocation));setBulkIds([]);notify('Selected groceries moved and checked')}catch{notify('Some selected groceries changed; review and try again')}}}>Put away {bulkIds.length} selected</button><button className="button" aria-expanded={!!term||openGroups.has('Unassigned location list')} onClick={()=>toggleGroup('Unassigned location list')}>Edit items in this list</button>{(!!term||openGroups.has('Unassigned location list'))&&<div className="inventory-list">{needsLocation.map(renderRow)}</div>}</>}</section>
       <div className="quick-entry"><input value={entry} onChange={e => setEntry(e.target.value)} onKeyDown={e => e.key === 'Enter' && addText()} placeholder="Try: rice, 2 onions, 1½ cups broth" /><button onClick={addText}><Plus /></button></div>
       <label className="search-field pantry-search"><Search size={18} /><input value={search} onChange={e => setSearch(e.target.value)} placeholder="Search this pantry by name or location" /></label>
       {groups.map(group => { const isOpen = term ? true : openGroups.has(group.label); return <div className="pantry-group" key={group.label}>
