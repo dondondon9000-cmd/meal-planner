@@ -1,5 +1,5 @@
 import {createHmac} from 'node:crypto'
-import {canonical} from './tello-legacy-proof.js'
+import {canonical,verifyLegacyProof} from './tello-legacy-proof.js'
 import { beforeEach, afterEach, test, expect, vi } from 'vitest'
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 const mocks=vi.hoisted(()=>({sql:vi.fn(),ensure:vi.fn(),recipeRead:vi.fn(),recipeSave:vi.fn()}))
@@ -162,4 +162,50 @@ test('unassigned quantity correction changes draft only and retains other record
   return [{state:{pantry},household_revision:'47',entries,draft_revision:'18'}]
  })
  expect(await call({},'POST',body)).toMatchObject({code:200,data:{verified:true,scope:'scoped quantity correction',items:[{id:'rice',amount:3,confirmed:false,location:null}]}})
+})
+
+test('mixed batch atomically saves exact quantity, date, waiting move and addition with one proof',async()=>{
+ const beforeMilk={...milk,expiresAt:'2027-01-01'},beforeRice={...rice,expiresAt:'2027-01-15',location:null},beforeApples={...removed,expiresAt:'2027-01-20'}
+ const clean={pantry:[beforeMilk,beforeApples],entries:{rice:{...rice,expiresAt:'2027-01-15'},beans:checked},household_revision:'46',draft_revision:'17'}
+ const body={op:'batch_save',revision:17,householdRevision:46,changes:[
+  {kind:'edit',before:beforeMilk,patch:{amount:3,expiresAt:'2027-03-01'}},
+  {kind:'edit',before:beforeRice,patch:{location:'Pantry Shelf 3'}},
+  {kind:'add',item:{name:'Test lentils',amount:2,unit:'bag',expiresAt:'2027-03-02',location:null}}
+ ]}
+ expect((await call({},'POST',body,'Bearer '+key,false)).code).toBe(403);expect(mocks.sql).not.toHaveBeenCalled();
+ mocks.sql.mockImplementation(async(parts:TemplateStringsArray,...values:unknown[])=>{
+  const q=parts.join(' ');if(q.startsWith('SELECT h.state'))return [clean]
+  expect(q).toContain('UPDATE household_app_state');expect(q).toContain('UPDATE household_pantry_draft');expect(q).toContain('clock_timestamp()')
+  expect(values.slice(0,2)).toEqual([17,46]);const pantry=JSON.parse(String(values[3])),entries=JSON.parse(String(values[4]))
+  expect(pantry).toEqual([{...beforeMilk,amount:3,expiresAt:'2027-03-01'},beforeApples,{...rice,expiresAt:'2027-01-15',confirmed:true,location:'Pantry Shelf 3'}])
+  expect(entries.beans).toEqual(checked);expect(entries.rice).toBeUndefined();expect(Object.values(entries)).toContainEqual(expect.objectContaining({name:'Test lentils',amount:2,confirmed:false,expiresAt:'2027-03-02'}))
+  return [{state:{pantry},household_revision:'47',entries,draft_revision:'18'}]
+ })
+ expect(await call({},'POST',body)).toMatchObject({code:200,data:{verified:true,scope:'scoped grocery batch',revision:18,householdRevision:47,items:[{id:'milk',amount:3,expiresAt:'2027-03-01'},{id:'rice',confirmed:true,location:'Pantry Shelf 3'},{name:'Test lentils',confirmed:false}]}})
+})
+test('batch invalid final step, duplicate edit, manual conflict and stale revision cannot write first valid step',async()=>{
+ const body={op:'batch_save',revision:17,householdRevision:46,changes:[{kind:'add',item:{name:'Test lentils',amount:2,unit:'bag',expiresAt:'2027-03-02',location:null}},{kind:'edit',before:{...moved,expiresAt:null},patch:{amount:3}}]}
+ expect((await call({},'POST',{...body,householdRevision:45})).code).toBe(409)
+ expect((await call({},'POST',body)).code).toBe(400)
+ const good={kind:'edit',before:{...rice,location:null,expiresAt:null},patch:{amount:3}}
+ expect((await call({},'POST',{...body,changes:[good,good]})).code).toBe(400)
+ expect((await call({},'POST',{...body,changes:[good,{kind:'edit',before:{...rice,location:null,expiresAt:null},patch:{location:'Pantry Shelf 3'}}]})).code).toBe(400)
+ expect(mocks.sql.mock.calls.every(([p])=>(p as string[]).join(' ').startsWith('SELECT h.state'))).toBe(true)
+})
+
+test('batch rejects duplicate add names and collisions with existing records, including earlier valid edit',async()=>{
+ const good={kind:'edit',before:{...rice,location:null,expiresAt:null},patch:{amount:3}}
+ const add=(name:string)=>({kind:'add',item:{name,amount:2,unit:'bag',expiresAt:'2027-03-02',location:null}})
+ for(const changes of [[good,add('Rice')],[good,add('Test lentils'),add('test LENTILS')],[...Array.from({length:11},(_,i)=>add('Test item '+i)),{kind:'edit',before:{...rice,location:null,expiresAt:null},patch:{location:'No shelf'}}],Array.from({length:13},(_,i)=>add('Test item '+i))]){
+  expect((await call({},'POST',{op:'batch_save',revision:17,householdRevision:46,changes})).code).toBe(400)
+ }
+ expect(mocks.sql.mock.calls.every(([p])=>(p as string[]).join(' ').startsWith('SELECT h.state'))).toBe(true)
+})
+
+test('owner HMAC binds batch body, every change and both revisions',()=>{
+ const b={op:'batch_save',revision:17,householdRevision:46,changes:[{kind:'edit',before:{...rice,location:null,expiresAt:null},patch:{amount:3}}]}
+ const sig=sign(b);expect(verifyLegacyProof(b,sig,proofKey)).toBe(true)
+ expect(verifyLegacyProof({...b,householdRevision:47},sig,proofKey)).toBe(false)
+ expect(verifyLegacyProof({...b,revision:18},sig,proofKey)).toBe(false)
+ expect(verifyLegacyProof({...b,changes:[{...b.changes[0],patch:{amount:4}}]},sig,proofKey)).toBe(false)
 })

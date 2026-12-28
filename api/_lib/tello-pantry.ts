@@ -165,3 +165,41 @@ export function scopedQuantity(pantry:PantryItem[],entries:DraftEntries,body:unk
  if(!isDraftEntries(remaining)||!isDraftEntries({[updated.id]:updated}))throw Error('Invalid resulting quantity')
  return {pantry:next,remaining,items:[publicItem(updated)]}
 }
+
+
+// All requested changes share one owner proof and both source revisions.
+// Validate the entire list against the current state before any SQL write.
+export function scopedBatch(pantry:PantryItem[],entries:DraftEntries,body:unknown){
+ const b=body as {op?:string;revision?:number;householdRevision?:number;changes?:Array<{kind?:string;before?:ReturnType<typeof publicItem>;patch?:{amount?:number;expiresAt?:string;location?:string};item?:{name:unknown;amount:unknown;unit:unknown;expiresAt:unknown;location:unknown}}>};
+ if(!b||b.op!=='batch_save'||!validRev(b.revision)||!validRev(b.householdRevision)||Object.keys(b).some(k=>!['op','revision','householdRevision','changes'].includes(k))||!Array.isArray(b.changes)||!b.changes.length||b.changes.length>12)throw Error('Provide one bounded list of exact grocery changes')
+ const saved=new Map(pantry.map(i=>[i.id,i])),remaining={...entries},current=applyDraft(pantry,entries),seen=new Set<string>(),addNames=new Set<string>(),results:ReturnType<typeof publicItem>[]=[];
+ const validDate=(d:unknown):d is string=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&!isNaN(Date.parse(d))&&new Date(d).toISOString().slice(0,10)===d;
+ for(const c of b.changes){
+  if(!c||typeof c!=='object'||Array.isArray(c))throw Error('Invalid batch step');
+  if(c.kind==='add'){
+   if(Object.keys(c).some(k=>!['kind','item'].includes(k))||!c.item)throw Error('Invalid addition');
+   const norm=(x:unknown)=>typeof x==='string'?x.trim().toLowerCase().replace(/\s+/g,' '):'';
+   const name=norm(c.item.name);if(!name||addNames.has(name)||current.some(i=>norm(i.name)===name))throw Error('An addition collides with an existing or duplicate item name');addNames.add(name);
+   const result=scopedIntake([...saved.values()],remaining,{op:'intake_save',revision:b.revision,householdRevision:b.householdRevision,items:[c.item]});
+   const item=result.items[0];if(!item||saved.has(item.id)||Object.hasOwn(remaining,item.id))throw Error('Addition not verified or duplicate ID');results.push(item);
+   if(item.confirmed)saved.set(item.id,result.pantry.find(i=>i.id===item.id)!);else remaining[item.id]=result.remaining[item.id];
+   continue;
+  }
+  if(c.kind!=='edit'||Object.keys(c).some(k=>!['kind','before','patch'].includes(k))||!c.before||!c.patch||typeof c.patch!=='object'||Array.isArray(c.patch)||!Object.keys(c.patch).length||Object.keys(c.patch).some(k=>!['amount','expiresAt','location'].includes(k)))throw Error('Unsupported batch step');
+  const before=c.before,patch=c.patch,id=before.id;
+  if(typeof id!=='string'||seen.has(id))throw Error('Each existing item must have one combined change');seen.add(id);
+  const item=current.find(i=>i.id===id),old=saved.get(id);
+  if(!item||!same(publicItem(item),before))throw Error('A listed grocery changed; review the entire list again');
+  if(old&&!same(old,item)||!old&&item.confirmed||!old&&patch.location!==undefined&&(item.note!=null||item.fullness!=null))throw Error('A listed grocery has conflicting or unchecked manual edits; review first');
+  if(patch.amount!==undefined&&(typeof patch.amount!=='number'||!Number.isFinite(patch.amount)||patch.amount<=0||patch.amount>10000||patch.amount===item.amount))throw Error('Invalid quantity change');
+  if(patch.expiresAt!==undefined&&(!validDate(patch.expiresAt)||patch.expiresAt===item.expiresAt))throw Error('Invalid expiration change');
+  if(patch.location!==undefined&&(typeof patch.location!=='string'||!allowedLocations.includes(patch.location)||patch.location===item.location&&item.confirmed||!validDate(patch.expiresAt||item.expiresAt)))throw Error('Invalid shelf or missing expiration date');
+  const updated={...item,...patch,...(patch.location!==undefined?{confirmed:true}:{})};
+  if(!isDraftEntries({[id]:updated}))throw Error('Invalid resulting grocery');
+  if(old||updated.confirmed){saved.set(id,updated);delete remaining[id]}else remaining[id]=updated;
+  results.push(publicItem(updated));
+ }
+ const next=[...saved.values()];
+ if(!isDraftEntries(remaining)||next.some(i=>!isDraftEntries({[i.id]:i})))throw Error('Invalid resulting pantry');
+ return {pantry:next,remaining,items:results};
+}

@@ -4,7 +4,7 @@ import { noStore } from './_lib/auth.js'
 import { verifyLegacyProof,digest } from './_lib/tello-legacy-proof.js'
 import { applyDraft, allowedLocations, isDraftEntries } from '../src/pantry-draft.js'
 import { recipeRead,recipeSave,recipePreview } from './_lib/tello-recipe.js'
-import { authorized, draftAction, publicItem, snapshotPreview, parseInventoryQuery, validatePantryReadSnapshot, projectInventoryRead, matchesPantryRevisions, scopedPutaway, scopedIntake, scopedQuantity } from './_lib/tello-pantry.js'
+import { authorized, draftAction, publicItem, snapshotPreview, parseInventoryQuery, validatePantryReadSnapshot, projectInventoryRead, matchesPantryRevisions, scopedPutaway, scopedIntake, scopedQuantity, scopedBatch } from './_lib/tello-pantry.js'
 // Private server-to-server endpoint. The credential grants only these narrowly scoped
 // pantry functions; no account session, household member data, purchases or other tools.
 export default async function handler(req:VercelRequest,res:VercelResponse){
@@ -23,7 +23,7 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
  try{
   if(!process.env.DATABASE_URL)return res.status(503).json({error:'Pantry unavailable'})
   const sql=neon(process.env.DATABASE_URL)
-  if(req.method==='GET'&&req.query.op==='status')return res.status(200).json({connected:true,inventoryReadScopes:['saved','draft','waiting','needs_location'],inventoryDefaultScope:'draft',scope:['pending','inventory_search','location_list','draft_bulk_putaway','putaway_save','intake_save','quantity_save','draft_expiry','recipe_search','recipe_library','recipe_matches','recipe_save','draft_add','draft_remove','snapshot_preview','snapshot_confirm']})
+  if(req.method==='GET'&&req.query.op==='status')return res.status(200).json({connected:true,inventoryReadScopes:['saved','draft','waiting','needs_location'],inventoryDefaultScope:'draft',scope:['pending','inventory_search','location_list','draft_bulk_putaway','putaway_save','intake_save','quantity_save','batch_save','draft_expiry','recipe_search','recipe_library','recipe_matches','recipe_save','draft_add','draft_remove','snapshot_preview','snapshot_confirm']})
   if(req.method==='GET'&&req.query.op==='recipe_preview'){
    if(typeof req.query.q!=='string'||Object.keys(req.query).some(k=>!['op','q'].includes(k)))return res.status(400).json({error:'Exact source ID required'})
    try{return res.status(200).json(await recipePreview(req.query.q))}catch{return res.status(409).json({error:'Exact recipe preview unavailable or already saved'})}
@@ -89,8 +89,8 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
    if(Number(rows[0].household_revision)!==householdRevision+1||Number(rows[0].draft_revision)!==revision+1||digest(rows[0].state?.pantry)!==digest(finished.pantry)||digest(rows[0].entries)!==digest(finished.remaining))return res.status(502).json({error:'Snapshot persistence not verified; inspect app before retry',verified:false})
    return res.status(200).json({ok:true,verified:true,scope:'official pantry snapshot',revision:Number(rows[0].draft_revision),draftRevision:Number(rows[0].draft_revision),householdRevision:Number(rows[0].household_revision),total:rows[0].state.pantry.length,remaining:Object.keys(rows[0].entries).length})
   }
-  if(['putaway_save','intake_save','quantity_save'].includes(req.body?.op)){
-   let result;try{result=req.body.op==='quantity_save'?scopedQuantity(pantry,entries,req.body):req.body.op==='intake_save'?scopedIntake(pantry,entries,req.body):scopedPutaway(pantry,entries,req.body)}catch(e){return res.status(400).json({error:e instanceof Error?e.message:'Invalid scoped pantry action'})}
+  if(['putaway_save','intake_save','quantity_save','batch_save'].includes(req.body?.op)){
+   let result;try{result=req.body.op==='batch_save'?scopedBatch(pantry,entries,req.body):req.body.op==='quantity_save'?scopedQuantity(pantry,entries,req.body):req.body.op==='intake_save'?scopedIntake(pantry,entries,req.body):scopedPutaway(pantry,entries,req.body)}catch(e){return res.status(400).json({error:e instanceof Error?e.message:'Invalid scoped pantry action'})}
    const rows=await sql`WITH locked AS MATERIALIZED (SELECT household_key FROM household_pantry_draft WHERE household_key='primary' AND revision=${revision} FOR UPDATE),
     locked_household AS MATERIALIZED (SELECT h.household_key FROM household_app_state h JOIN locked d USING(household_key) WHERE h.revision=${householdRevision} FOR UPDATE OF h),
     permitted AS MATERIALIZED (SELECT household_key FROM locked_household WHERE clock_timestamp()<to_timestamp(${proofExpiry}::double precision/1000)),
@@ -99,7 +99,7 @@ export default async function handler(req:VercelRequest,res:VercelResponse){
     SELECT updated.state,updated.revision AS household_revision,retained.entries,retained.revision AS draft_revision FROM updated CROSS JOIN retained`
    if(!rows.length)return res.status(409).json({error:'Household or waiting list changed; refresh and confirm again'})
    if(Number(rows[0].household_revision)!==householdRevision+1||Number(rows[0].draft_revision)!==revision+1||digest(rows[0].state?.pantry)!==digest(result.pantry)||digest(rows[0].entries)!==digest(result.remaining))return res.status(502).json({error:'Exact scoped pantry persistence not verified; inspect app before retry',verified:false})
-   return res.status(200).json({ok:true,verified:true,scope:req.body.op==='quantity_save'?'scoped quantity correction':req.body.op==='intake_save'?'scoped grocery intake':'official scoped put-away',revision:Number(rows[0].draft_revision),draftRevision:Number(rows[0].draft_revision),householdRevision:Number(rows[0].household_revision),items:result.items})
+   return res.status(200).json({ok:true,verified:true,scope:req.body.op==='batch_save'?'scoped grocery batch':req.body.op==='quantity_save'?'scoped quantity correction':req.body.op==='intake_save'?'scoped grocery intake':'official scoped put-away',revision:Number(rows[0].draft_revision),draftRevision:Number(rows[0].draft_revision),householdRevision:Number(rows[0].household_revision),items:result.items})
   }
   let action;try{action=draftAction(items,req.body)}catch(e){return res.status(400).json({error:e instanceof Error?e.message:'Invalid action'})}
   const merged={...entries,...action.changes};if(!isDraftEntries(merged))return res.status(400).json({error:'Invalid draft'})
