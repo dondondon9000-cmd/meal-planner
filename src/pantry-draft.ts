@@ -1,6 +1,6 @@
 import { pantryLocationsByZone, type PantryItem } from './model.js'
 export type DraftEntries = Record<string, PantryItem|null>
-export type DraftSnapshot = { entries: DraftEntries; revision: number }
+export type DraftSnapshot = { entries: DraftEntries; revision: number; clearEpoch?: number }
 export const emptyDraft: DraftSnapshot = { entries: {}, revision: 0 }
 export const allowedLocations = Object.values(pantryLocationsByZone).flat()
 const canonical=(value:unknown):unknown=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.entries(value).filter(([,v])=>v!==undefined).sort(([a],[b])=>a.localeCompare(b)).map(([k,v])=>[k,canonical(v)])):value

@@ -71,21 +71,15 @@ export async function readExistingRecipeMatchState(): Promise<Pick<AppState,'rec
   return { recipes: rows[0].recipes, pantry: rows[0].pantry, members: rows[0].members }
 }
 
-export async function writeState(state: AppState, expectedRevision?: number) {
+export async function writeState(state: AppState, expectedRevision: number) {
+  if(!Number.isSafeInteger(expectedRevision)||expectedRevision<1) throw Error('Current household revision required')
   await ensureStateTable()
   const sql = client()
-  if (expectedRevision !== undefined) {
-    const rows = await sql`update household_app_state
+  const rows = await sql`update household_app_state
       set state = ${JSON.stringify(state)}::jsonb, revision = revision + 1, updated_at = now()
       where household_key = 'primary' and revision = ${expectedRevision}
       returning revision, updated_at`
-    if (!rows.length) return null
-    return { revision: Number(rows[0].revision), updatedAt: rows[0].updated_at }
-  }
-  const rows = await sql`update household_app_state
-    set state = ${JSON.stringify(state)}::jsonb, revision = revision + 1, updated_at = now()
-    where household_key = 'primary'
-    returning revision, updated_at`
+  if (!rows.length) return null
   return { revision: Number(rows[0].revision), updatedAt: rows[0].updated_at }
 }
 

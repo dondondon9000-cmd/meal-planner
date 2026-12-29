@@ -38,3 +38,4 @@ test('waiting-list section navigation is read-only and cannot combine focus or m
  expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data:good},parent)).toEqual(good)
  for(const data of [{...good,room:'recipes'},{...good,focusSection:'arbitrary'},{...good,focusItemId:'onion',householdRevision:100},{...good,draftRevision:1},{...good,action:'delete'}])expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data},parent)).toBeNull()
 })
+test('clear-kitchen navigation opens a review only and cannot carry a write or revision',()=>{const parent={} as Window,good={type:'tello-grocery-navigate',id:72,room:'pantry',focusSection:'clear_kitchen'};expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data:good},parent)).toEqual(good);for(const bad of [{...good,room:'shopping'},{...good,confirmation:'CLEAR KITCHEN'},{...good,householdRevision:100}])expect(readTelloNavigation({origin:TELLO_ORIGIN,source:parent,data:bad},parent)).toBeNull()})

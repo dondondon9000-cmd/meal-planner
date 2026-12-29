@@ -1,3 +1,4 @@
+import { KitchenClearReview } from './KitchenClearReview'
 import { embeddedTello, TELLO_ORIGIN, readTelloNavigation, telloManualView, telloNavigationResult, type Navigation } from './tello-bridge'
 import { acceptTelloGrant, clearTelloGrant, hasTelloGrant, householdFetch } from './tello-session'
 import { usePantryDraft } from './use-pantry-draft'
@@ -85,8 +86,9 @@ function useStoredState<T>(key: string, initial: T) {
 
 function App() {
   const [embedded] = useState(embeddedTello)
-  const [room, setRoom] = useState<Room>('hearth')
-  const currentRoomRef=useRef<Room>('hearth')
+  const [directClear]=useState(()=>!embedded&&window.top===window.self&&new URLSearchParams(window.location.search).get('clearKitchen')==='1')
+  const [room, setRoom] = useState<Room>(directClear?'pantry':'hearth')
+  const currentRoomRef=useRef<Room>(directClear?'pantry':'hearth')
   const telloNavigationRef=useRef<Navigation|null>(null)
   const [focusedGrocery,setFocusedGrocery]=useState<{requestId:number;itemId:string;revision:number}|null>(null)
   const focusedGroceryAck=useRef(0)
@@ -120,6 +122,8 @@ function App() {
   const suppressSaveRef = useRef(false)
   const savingRef = useRef(false)
   const dirtyRef = useRef(false)
+  const saveSequenceRef = useRef(0)
+  const remoteGenerationRef = useRef(0)
   const sharedDraft = usePantryDraft(pantry, connection === 'online' || connection === 'saving' || (connection === 'error' && remoteLoadedRef.current))
 
   useEffect(() => {
@@ -139,6 +143,7 @@ function App() {
 
   const applyRemoteState = (payload: { state: Partial<typeof householdState>; revision: number }) => {
     suppressSaveRef.current = true
+    remoteGenerationRef.current++
     dirtyRef.current = false
     if (Array.isArray(payload.state.recipes)) setRecipes(payload.state.recipes)
     if (Array.isArray(payload.state.members)) setMembers(payload.state.members)
@@ -204,17 +209,30 @@ function App() {
     if (!remoteLoadedRef.current || (connection !== 'online' && connection !== 'saving')) return
     if (suppressSaveRef.current) { suppressSaveRef.current = false; return }
     dirtyRef.current = true
-    const timer = window.setTimeout(async () => {
+    const sequence = ++saveSequenceRef.current
+    const generation = remoteGenerationRef.current
+    let timer = 0, cancelled = false
+    const save = async () => {
+      if (cancelled || sequence !== saveSequenceRef.current || generation !== remoteGenerationRef.current) return
+      if (savingRef.current) { timer = window.setTimeout(save, 100); return }
+      if (connectionRef.current !== 'online' && connectionRef.current !== 'saving') return
+      // A previous local save may have advanced the revision while this edit
+      // waited. Only rebase onto our own verified saves, never a remote reload.
+      const expectedRevision = revisionRef.current
       savingRef.current = true; setConnection('saving')
       try {
-        const response = await householdFetch('/api/state', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: householdState, revision: revisionRef.current }) })
+        const response = await householdFetch('/api/state', { method: 'PUT', credentials: 'same-origin', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ state: householdState, revision: expectedRevision }) })
         const result = await response.json()
-        if (response.status === 409) { applyRemoteState(result); setConnection('online'); return }
-        if (!response.ok) throw new Error(result.error || 'Save failed')
-        revisionRef.current = result.revision; dirtyRef.current=false; setConnection('online')
-      } catch { setConnection('error') } finally { savingRef.current = false }
-    }, 650)
-    return () => window.clearTimeout(timer)
+        if (generation !== remoteGenerationRef.current) return
+        if (response.status === 409) { applyRemoteState(result); notify('Another device changed the household. Unsaved changes were not applied; review the shared state.'); setConnection('online'); return }
+        if (!response.ok || result.revision !== expectedRevision+1) throw new Error(result.error || 'Save not verified')
+        revisionRef.current = result.revision
+        if (sequence === saveSequenceRef.current) dirtyRef.current = false
+        setConnection('online')
+      } catch { if (generation === remoteGenerationRef.current) setConnection('error') } finally { savingRef.current = false }
+    }
+    timer = window.setTimeout(save, 650)
+    return () => { cancelled = true; window.clearTimeout(timer) }
   }, [householdState])
 
   useEffect(() => {
@@ -225,7 +243,7 @@ function App() {
         const response = await householdFetch('/api/state', { credentials: 'same-origin', cache: 'no-store' })
         if (!response.ok) return
         const payload = await response.json()
-        if (payload.revision > revisionRef.current) { applyRemoteState(payload); notify('Household changes synced') }
+        if (!dirtyRef.current && !savingRef.current && payload.revision > revisionRef.current) { applyRemoteState(payload); notify('Household changes synced') }
       } catch { /* The next poll retries quietly. */ }
     }, 8000)
     return () => window.clearInterval(timer)
@@ -346,7 +364,7 @@ function App() {
       telloNavigationRef.current=request
       const epoch=manualNavigationEpoch.current
       nav(request.room,'tello',!request.focusSection)
-      if(request.focusSection==='needs_location'){setFocusedSection({request,epoch});return}
+      if(request.focusSection==='needs_location'||request.focusSection==='clear_kitchen'){setFocusedSection({request,epoch});return}
       let synced=true
       if(request.householdRevision!==undefined){
         if(savingRef.current||dirtyRef.current)synced=false
@@ -393,12 +411,16 @@ function App() {
     const {request,epoch}=focusedSection
     const current=telloNavigationResult(request,telloNavigationRef.current,currentRoomRef.current,authenticated(),epoch===manualNavigationEpoch.current,true)
     if(!current.ok||room!=='pantry'||sharedDraft.status!=='Saved · synced across devices')return
-    const element=document.querySelector<HTMLElement>('[data-tello-section="needs_location"]')
+    const section=request.focusSection;const element=document.querySelector<HTMLElement>(section==='clear_kitchen'?'[data-tello-section="clear_kitchen"]':'[data-tello-section="needs_location"]')
     let sectionFocused=false
     if(element?.isConnected){try{element.scrollIntoView({block:'start',behavior:'auto'});element.focus({preventScroll:true});sectionFocused=document.activeElement===element}catch{/* No focus receipt on a failed scroll. */}}
     focusedSectionAck.current=request.id
-    window.parent.postMessage({...current,ok:sectionFocused,synced:sectionFocused,focusSection:'needs_location',sectionFocused},TELLO_ORIGIN)
+    window.parent.postMessage({...current,ok:sectionFocused,synced:sectionFocused,focusSection:section,sectionFocused},TELLO_ORIGIN)
   },[embedded,focusedSection,room,connection,sharedDraft.status])
+  // Direct, isolated destructive review: no editable pantry behind the form.
+  const kitchenReady=()=>connectionRef.current==='online'&&remoteLoadedRef.current&&!dirtyRef.current&&!savingRef.current&&sharedDraft.isSynced()
+  const refreshKitchen=async()=>{if(dirtyRef.current||savingRef.current)throw Error('Local edits are pending');const response=await householdFetch('/api/state',{credentials:'same-origin',cache:'no-store'});if(!response.ok)throw Error('Household refresh failed');const payload=await response.json();if(dirtyRef.current||savingRef.current||!Number.isSafeInteger(payload.revision))throw Error('Local edits are pending');applyRemoteState(payload);if(!await sharedDraft.refresh())throw Error('Draft refresh unavailable')}
+  if(directClear)return <div className="app"><main><h1>Protected kitchen inventory review</h1>{connection==='locked'?<LoginDialog onAuthenticated={loadRemoteState}/>:<KitchenClearReview ready={connection==='online'&&sharedDraft.status==='Saved · synced across devices'&&!dirtyRef.current&&!savingRef.current} isReady={kitchenReady} onClose={()=>window.location.assign('/')} onVerified={refreshKitchen}/>}</main></div>
   // Private embedded mode does not show or persist a demo as real household data.
   if(embedded&&(!remoteLoadedRef.current||connection==='locked'||connection==='checking'||!hasTelloGrant())){
     return <div className="app"><main><h1>Hearth &amp; Harvest</h1><p>Connect your private household inside Donny Tello.</p><a href="/" target="_blank" rel="noopener noreferrer">Open grocery app directly</a></main><p role="status">{connection==='checking'?'Connecting through Donny Tello…':'Private connection unavailable. Reload Tello’s grocery workspace to retry.'}</p></div>
@@ -426,8 +448,9 @@ function App() {
 
         {room === 'hearth' && <Hearth slots={slots} recipes={recipes} members={members} onAdd={openAdd} onDetail={setDetail} onRemove={id => { setSlots(s => s.filter(x => x.id !== id)); notify('Meal removed') }} onLeftovers={(slot, servings) => { setAddTarget({ day: Math.min(6, slot.day + 1), kind: 'Lunch' }); setSelectedRecipe(slot.recipeId); setSelectedDiners(members.filter(m => m.kind === 'human').slice(0, servings).map(m => m.id)); notify(`${servings} leftover servings ready to place`) }} onMove={(slot, direction) => setSlots(current => current.map(s => s.id === slot.id ? { ...s, day: Math.max(0, Math.min(6, s.day + direction)) } : s))} onCooked={markCooked} onBuildWeek={() => { const next = buildWeekDraft(recipes, members, preferences, slots); const added = next.length - slots.length; setSlots(next); notify(added ? `${added} open dinners filled` : 'Every dinner already has a plan') }} onShopping={() => nav('shopping')} groceryCount={groceries.filter(i => !i.checked).length} />}
         {room === 'recipes' && <Recipes recipes={recipes} setRecipes={setRecipes} members={members} preferences={preferences} pantry={pantry} onDetail={setDetail} onAdd={(recipe) => { setSelectedRecipe(recipe.id); setAddTarget({ day: 0, kind: 'Dinner' }) }} notify={notify} />}
+        {room==='pantry'&&focusedSection?.request.focusSection==='clear_kitchen'&&<KitchenClearReview key={focusedSection.request.id} embedded ready={false} onClose={()=>setFocusedSection(null)} onVerified={async()=>{throw Error('Open Hearth directly')}}/>}
         {room==='pantry'&&focusedGrocery&&focusedItem&&<section className="modal-backdrop"><section className="dialog small" role="dialog" aria-label="Saved grocery item" tabIndex={-1} data-tello-focused-grocery={focusedItem.id}><button className="close" onClick={()=>setFocusedGrocery(null)} aria-label="Close item"><X /></button><p className="eyebrow">SAVED PANTRY ITEM</p><h2>{focusedItem.name}</h2><p>{formatAmount(focusedItem.amount)} {focusedItem.unit}</p><p>{focusedItem.location||'Unassigned'}</p><p>{focusedItem.expiresAt?'Expiration '+focusedItem.expiresAt:'No recorded expiration date'}</p><button className="button full" onClick={()=>setFocusedGrocery(null)}>Back to pantry</button></section></section>}
-        {room === 'pantry' && <Pantry pantry={pantry} sharedDraft={sharedDraft} waitingListFocus={focusedSection?.request.id} onConfirm={async () => { if(connection==='checking'||connection==='locked')throw Error('Wait for household connection before confirming. Your edits are saved.'); const result=await sharedDraft.confirm(revisionRef.current); if(result.local) setPantry(result.pantry); else {applyRemoteState(result);setConnection('online')} }} recipes={recipes} members={members} onDetail={setDetail} onAdd={recipe => { setSelectedRecipe(recipe.id); setAddTarget({ day: 0, kind: 'Dinner' }) }} onAddMissing={(recipe, missing) => { const names = new Set(manualItems.map(item => item.name.toLowerCase())); const additions = missing.filter(item => !names.has(item.name.toLowerCase())).map(item => ({ ...item, id: crypto.randomUUID(), checked: false, source: 'manual' as const })); setManualItems(current => [...current, ...additions]); notify(`${additions.length} missing ${additions.length === 1 ? 'item' : 'items'} added to the list`) }} notify={notify}
+        {room === 'pantry' && <Pantry pantry={pantry} sharedDraft={sharedDraft} waitingListFocus={focusedSection?.request.focusSection==='needs_location'?focusedSection.request.id:undefined} onConfirm={async () => { if(connection==='checking'||connection==='locked')throw Error('Wait for household connection before confirming. Your edits are saved.'); const result=await sharedDraft.confirm(revisionRef.current); if(result.local) setPantry(result.pantry); else {applyRemoteState(result);setConnection('online')} }} recipes={recipes} members={members} onDetail={setDetail} onAdd={recipe => { setSelectedRecipe(recipe.id); setAddTarget({ day: 0, kind: 'Dinner' }) }} onAddMissing={(recipe, missing) => { const names = new Set(manualItems.map(item => item.name.toLowerCase())); const additions = missing.filter(item => !names.has(item.name.toLowerCase())).map(item => ({ ...item, id: crypto.randomUUID(), checked: false, source: 'manual' as const })); setManualItems(current => [...current, ...additions]); notify(`${additions.length} missing ${additions.length === 1 ? 'item' : 'items'} added to the list`) }} notify={notify}
           onExpired={items => items.forEach(item => logHistory('pantry_expired', { name: item.name, category: categoryFor(item.name), location: item.location || null, zone: locationZoneOf(item.location) || null, amount: item.amount, unit: item.unit }))}
           onUsed={items => items.forEach(item => logHistory('pantry_used', { name: item.name, category: categoryFor(item.name), location: item.location || null, zone: locationZoneOf(item.location) || null, amount: item.amount, unit: item.unit }))} />}
         {room === 'shopping' && <Shopping items={groceries} planCount={plannedGroceries.length} setChecks={setGroceryChecks} manualItems={manualItems} setManualItems={setManualItems} setStoreOverrides={setStoreOverrides} notify={notify}

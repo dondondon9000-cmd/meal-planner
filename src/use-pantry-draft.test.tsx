@@ -22,3 +22,16 @@ test('different item edits from two devices are merged without losing either',as
  vi.stubGlobal('fetch',vi.fn(async(_,opt)=>{if(opt.method==='PATCH'){writes++;const body=JSON.parse(opt.body);expect(body.revision).toBe(server.revision);server={entries:{...server.entries,...body.changes},revision:3}}return new Response(JSON.stringify(server),{status:200})}))
  const a=renderHook(()=>usePantryDraft([],true));await waitFor(()=>expect(a.result.current.status).toContain('synced across devices'));expect(writes).toBe(1);expect(a.result.current.draft.map(x=>x.id).sort()).toEqual(['eggs','new-milk']);a.unmount()
 })
+test('offline local item from before clear cannot silently return after reconnect; owner can discard it',async()=>{
+ localStorage.setItem('hh-pantry-draft-v1',JSON.stringify({remote:{entries:{},revision:7,clearEpoch:0},pending:{'new-milk':item}}))
+ let server={entries:{},revision:8,clearEpoch:1},writes=0
+ vi.stubGlobal('fetch',vi.fn(async(_,opt)=>{if(opt.method==='PATCH'){writes++;throw Error('stale write attempted')}return Response.json(server)}))
+ const a=renderHook(()=>usePantryDraft([],true));await waitFor(()=>expect(a.result.current.conflicts).toEqual(['new-milk']));expect(a.result.current.status).toContain('cleared or restored');expect(writes).toBe(0);a.unmount()
+ const b=renderHook(()=>usePantryDraft([],true));expect(b.result.current.status).toContain('cleared or restored');expect(writes).toBe(0);act(()=>b.result.current.resolve(false));await waitFor(()=>expect(b.result.current.status).toContain('synced across devices'));expect(b.result.current.draft).toEqual([]);expect(writes).toBe(0);b.unmount()
+})
+test('explicit owner choice to keep old device edits uses the new clear epoch',async()=>{
+ localStorage.setItem('hh-pantry-draft-v1',JSON.stringify({remote:{entries:{},revision:7},pending:{'new-milk':item}}))
+ let server={entries:{},revision:9,clearEpoch:2},writes=0
+ vi.stubGlobal('fetch',vi.fn(async(_,opt)=>{if(opt.method==='PATCH'){const body=JSON.parse(opt.body);expect(body.clearEpoch).toBe(2);expect(body.revision).toBe(9);writes++;server={entries:body.changes,revision:10,clearEpoch:2}}return Response.json(server)}))
+ const a=renderHook(()=>usePantryDraft([],true));await waitFor(()=>expect(a.result.current.conflicts).toEqual(['new-milk']));expect(writes).toBe(0);act(()=>a.result.current.resolve(true));await waitFor(()=>expect(a.result.current.status).toContain('synced across devices'));expect(writes).toBe(1);a.unmount()
+})

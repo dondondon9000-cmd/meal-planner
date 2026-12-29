@@ -97,6 +97,23 @@ export function requireSession(req: VercelRequest, res: VercelResponse) {
   return false
 }
 
+// Bulk inventory removal/restore is deliberately unavailable to embedded Tello
+// grants and partitioned cookies. A direct household session plus a fresh
+// password check is required for every destructive request.
+export function requireDirectKitchenSession(req: VercelRequest, res: VercelResponse) {
+  if (req.headers.authorization || req.headers['sec-fetch-site'] !== 'same-origin' || !hasSignedSession(req, COOKIE, 'shared-household')) {
+    res.status(403).json({ error: 'Open Hearth directly and unlock the household to review this action.' }); return false
+  }
+  if(req.method==='POST'&&req.headers.origin!==('https://'+(req.headers['x-forwarded-host']||req.headers.host))){res.status(403).json({error:'Protected action requires the exact HTTPS Hearth origin.'});return false}
+  return true
+}
+export function requireKitchenPassword(req: VercelRequest, res: VercelResponse) {
+  const password=req.body?.password
+  if(typeof password!=='string'||!password||password.length>256){res.status(400).json({error:'Re-enter the household password in Hearth.'});return false}
+  try{if(!verifyPassword(password)){res.status(401).json({error:'Household password not recognized. Nothing changed.'});return false}}catch{res.status(503).json({error:'Password verification unavailable. Nothing changed.'});return false}
+  return true
+}
+
 export function requireSameOrigin(req: VercelRequest, res: VercelResponse) {
   const origin = req.headers.origin
   const host = req.headers['x-forwarded-host'] || req.headers.host

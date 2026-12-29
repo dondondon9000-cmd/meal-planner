@@ -33,3 +33,14 @@ test('Tello grant only works for same-origin API, expires and rejects tampering 
   expect(hasValidSession(request('TelloEmbed '+mint({...claims,exp:claims.exp+99999})))).toBe(false)
  }finally{vi.unstubAllEnvs()}
 })
+
+import {requireDirectKitchenSession,requireKitchenPassword} from './auth'
+import type {VercelResponse} from '@vercel/node'
+test('bulk kitchen action requires a direct strict cookie and re-entered password; no embedded grant or cookie',()=>{
+ vi.stubEnv('SESSION_SECRET','synthetic-clear-auth');vi.stubEnv('HOUSEHOLD_PASSWORD','fixture password')
+ try{let code=0;const res={status(n:number){code=n;return this},json(){return this}} as unknown as VercelResponse;
+ const direct=createSessionCookie().split(';')[0],embed=createEmbeddedSessionCookie().split(';')[0];
+ const r=(cookie:string,extra:Record<string,string>={},password?:string)=>({headers:{cookie,'sec-fetch-site':'same-origin',...extra},body:{password}} as VercelRequest);
+ expect(requireDirectKitchenSession(r(direct),res)).toBe(true);expect(requireDirectKitchenSession(r(embed),res)).toBe(false);expect(code).toBe(403);expect(requireDirectKitchenSession(r(direct,{authorization:'TelloEmbed fixture'}),res)).toBe(false);expect(requireDirectKitchenSession(r(direct,{'sec-fetch-site':'cross-site'}),res)).toBe(false);expect(requireKitchenPassword(r(direct,{},'wrong'),res)).toBe(false);expect(requireKitchenPassword(r(direct),res)).toBe(false);expect(requireKitchenPassword(r(direct,{},'fixture password'),res)).toBe(true)
+ }finally{vi.unstubAllEnvs()}
+})

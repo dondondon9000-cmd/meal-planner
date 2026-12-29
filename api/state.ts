@@ -20,7 +20,8 @@ export default async function handler(req: VercelRequest, res: VercelResponse) {
     const rawSize = Buffer.byteLength(JSON.stringify(req.body || {}))
     if (rawSize > 1_000_000) return res.status(413).json({ error: 'Household state is too large' })
     if (!validState(req.body?.state)) return res.status(400).json({ error: 'Invalid household state' })
-    const expected = Number.isSafeInteger(req.body?.revision) ? Number(req.body.revision) : undefined
+    if (!Number.isSafeInteger(req.body?.revision) || req.body.revision < 1) return res.status(400).json({error:'Current household revision required'})
+    const expected = Number(req.body.revision)
     const result = await writeState(req.body.state, expected)
     if (!result) return res.status(409).json({ error: 'A newer household change is available', ...(await readState()) })
     return res.status(200).json(result)
